@@ -42,6 +42,10 @@ namespace ContinuousController
 
     constexpr int MainVolume = 7;
 
+    // Standard MIDI "Reset All Controllers". Restores one oscillator to its power-on defaults, see
+    // MidiInterpreter::resetOscillator. The spec says the value should be zero, we act on it regardless.
+    constexpr int Reset = 121;
+
     // Standard MIDI RPN / Data Entry controller numbers, not SID-specific.
     constexpr int RpnMsb = 101;
     constexpr int RpnLsb = 100;

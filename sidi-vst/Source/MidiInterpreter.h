@@ -65,6 +65,7 @@ private:
     void processNoteOff (const juce::MidiMessage& message);
     void processPitchWheel (const juce::MidiMessage& message);
     void processController (const juce::MidiMessage& message);
+    void resetOscillator (int channel);
 
     void updateFrequency (int channel);
 
@@ -74,6 +75,7 @@ private:
 
     std::array<uint8_t, 3> attackDecay {};
     std::array<uint8_t, 3> sustainRelease {};
+    uint8_t defaultSustainRelease = 0; // NB: What Reset restores sustain/release to, the caller's power-on value
     std::array<uint8_t, 3> controlRegister {};
     std::array<std::atomic<int>, 3> lastPressedKey { -1, -1, -1 };
     uint8_t filterResonanceSelect = 0;

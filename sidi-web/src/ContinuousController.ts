@@ -34,6 +34,10 @@ const ContinuousController = {
     AdsrWorkaroundChannel: 94,
 
     MainVolume: 7,
+
+    // Standard MIDI "Reset All Controllers". Restores one oscillator to its power-on defaults, see
+    // MidiInterpreter.resetOscillator. The spec says the value should be zero, we act on it regardless.
+    Reset: 121,
 } as const;
 
 export default ContinuousController;

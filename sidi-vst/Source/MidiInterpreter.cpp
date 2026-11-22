@@ -21,7 +21,7 @@ namespace
 
 MidiInterpreter::MidiInterpreter (ISidChip& sidChip, uint8_t initialControlRegister, uint8_t initialSustainRelease,
                                    uint8_t initialFilterModeVolumeSelect)
-    : sid (sidChip)
+    : sid (sidChip), defaultSustainRelease (initialSustainRelease)
 {
     for (int channel = 0; channel < 3; ++channel)
     {
@@ -200,6 +200,44 @@ void MidiInterpreter::processPitchWheel (const juce::MidiMessage& message)
     updateFrequency (channel);
 }
 
+// NB: CC 121. Restores one oscillator to its power-on defaults. Mirrors sidi-web's
+// MidiInterpreter.resetOscillator. Deliberately leaves alone:
+//   - the chip-wide state (filter mode, cutoff, resonance, volume), which other oscillators share
+//   - the gate, so a reset can never cut a sounding note, and lastPressedKey with it, so that
+//     note's note off still finds its key and releases the gate (clearing the key while the gate
+//     is high would strand the note)
+// NB: sidi-web defers the waveform bits to flush() so a reset followed by a new waveform in the
+// same tick never exposes an empty one to the chip. There's no flush() here, control register
+// writes go straight to the chip like every other waveform CC does.
+void MidiInterpreter::resetOscillator (int channel)
+{
+    const int offset = channel * 7;
+
+    controlRegister[(size_t) channel] &= 0x01;
+    sid.write (offset + 4, controlRegister[(size_t) channel]);
+
+    // NB: Ends any pending ADSR hold, the real (default) values replace the priming ones
+    pendingAdsrRelease[(size_t) channel] = false;
+    attackDecay[(size_t) channel] = 0;
+    sustainRelease[(size_t) channel] = defaultSustainRelease;
+    sid.write (offset + 5, attackDecay[(size_t) channel]);
+    sid.write (offset + 6, sustainRelease[(size_t) channel]);
+
+    sid.write (offset + 2, 0);
+    sid.write (offset + 3, 0);
+
+    filterResonanceSelect = (uint8_t) (filterResonanceSelect & ~(1 << channel));
+    sid.write (0x17, filterResonanceSelect);
+
+    rpnMsb[(size_t) channel] = 127;
+    rpnLsb[(size_t) channel] = 127;
+    maxBendSemitones[(size_t) channel] = 2;
+    pitchBendAmount[(size_t) channel] = 0.0f;
+
+    // NB: Re-centres a note that's still sounding, no-op without one
+    updateFrequency (channel);
+}
+
 void MidiInterpreter::processController (const juce::MidiMessage& message)
 {
     using namespace ContinuousController;
@@ -354,6 +392,11 @@ void MidiInterpreter::processController (const juce::MidiMessage& message)
 
         case AdsrWorkaroundChannel:
             adsrWorkaroundChannelEnabled[(size_t) channel] = (value >= 64);
+            break;
+
+        case Reset:
+            // NB: The value is ignored on purpose, the spec says it should be zero but we act regardless
+            resetOscillator (channel);
             break;
 
         default:

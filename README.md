@@ -19,7 +19,7 @@ Most MIDI CC messages are channel specific, with some exceptions listed in the c
 ### Controllers
 This table details how MIDI CC messages are mapped to the SID's internal registers. Channel specific CC messages are per-oscillator, "any" channel CC messages affect the entire sound.
 
-Controllers which are `continuous` use the full range of the controlleres parameter value. Controllers which are `toggle` are __off__ when <= 63 and __on__ when >= 64.
+Controllers which are `continuous` use the full range of the controlleres parameter value. Controllers which are `toggle` are __off__ when <= 63 and __on__ when >= 64. Controllers which are `trigger` perform an action once received. The value _should_ be zero.
 
 | CC  | Name                             | Function                                                                   | Channel | Mode       |
 |-----|----------------------------------|----------------------------------------------------------------------------|---------|------------|
@@ -49,6 +49,7 @@ Controllers which are `continuous` use the full range of the controlleres parame
 | 94  | ADSR workaround (per oscillator) | Enables the oscillator ADSR workaround on a specific oscillator            | 1 - 3   | toggle     |
 | 100 | RPN LSB                          | Selects an RPN parameter (LSB), used with CC 101 and CC 6                  | 1 - 3   | continuous |
 | 101 | RPN MSB                          | Selects an RPN parameter (MSB), used with CC 100 and CC 6                  | 1 - 3   | continuous |
+| 121 | Reset                            | Restores the oscillator's registers and envelope to power-on defaults      | 1 - 3   | trigger    |
 
 ## Mechanisms
 - Sidi automatically sets the oscillator frequency based on MIDI note on event pitches.

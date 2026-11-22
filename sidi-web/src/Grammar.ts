@@ -228,3 +228,13 @@ export class MainVolumeEvent extends ControllerEvent<7>
         super(delta, globalEventsChannel, 7, value);
     }
 }
+
+// NB: Standard MIDI "Reset All Controllers" (CC 121), per-oscillator here. The spec says the value
+// should be zero; the interpreter ignores it.
+export class ResetEvent extends OscillatorControllerEvent<121>
+{
+    constructor(delta?: number, oscillator: number = 0)
+    {
+        super(delta, oscillator, 121, 0);
+    }
+}

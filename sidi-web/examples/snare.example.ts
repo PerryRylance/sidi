@@ -109,6 +109,7 @@ const { patch: selected } = yargs(hideBin(process.argv))
     .version(false)
     .parseSync();
 
+const oscillator = 2;      // NB: The voice this drum lives on
 const pitch = 54;           // NB: Note on key, everything is a bend relative to this
 const bendRange = 64;       // NB: Semitones, so the noise can reach well up the register
 
@@ -170,7 +171,21 @@ const snare = (patch: Patch) => {
     at(0, () => [new NoteOnEvent().key(pitch)]);
     at(patch.end, delta => [new NoteOffEvent(delta).key(pitch)]);
 
-    return schedule(steps, ppqn);
+    // NB: Everything the sound depends on is set here, per hit, so the oscillator can be handed to other
+    // sounds in between. Waveform bits, pulse width, pitch and the voice's filter routing are set by the
+    // steps above. The filter mode and resonance are chip-wide, so other voices routed through the
+    // filter will hear them.
+    return [
+        new FilterLowPassEvent().enabled(!!patch.filter?.lp),
+        new FilterBandPassEvent().enabled(!!patch.filter?.bp),
+        new FilterHighPassEvent().enabled(!!patch.filter?.hp),
+        new FilterResonanceEvent().value(patch.filter?.resonance ?? 0),
+        ...PitchBendRangeEventsFactory.create(oscillator, bendRange),
+        new DecayEvent().value(patch.decay),
+        new SustainEvent().value(patch.sustain),
+        new ReleaseEvent().value(0),
+        ...schedule(steps, ppqn)
+    ];
 
 };
 
@@ -183,21 +198,7 @@ const file = new File()
             ...( [0, 1, 2].map(channel => new AdsrWorkaroundChannelEvent(0, channel, true)) )
         ]),
         new Track().events([
-            new FilterLowPassEvent().enabled(!!patch.filter?.lp),
-            new FilterBandPassEvent().enabled(!!patch.filter?.bp),
-            new FilterHighPassEvent().enabled(!!patch.filter?.hp),
-            new FilterResonanceEvent().value(patch.filter?.resonance ?? 0),
-            ...channel(2, [
-
-                new SawEvent().enabled(false),
-                ...PitchBendRangeEventsFactory.create(2, bendRange),
-                new DecayEvent().value(patch.decay),
-                new SustainEvent().value(patch.sustain),
-                new ReleaseEvent().value(0),
-                new FilterEnableEvent().enabled(true),
-
-                ...repeat(8, snare(patch))
-            ])
+            ...channel(oscillator, repeat(8, snare(patch)))
         ])
     ]);
 

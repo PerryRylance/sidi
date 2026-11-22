@@ -1,6 +1,6 @@
 import { test, expect } from 'vitest';
 
-import { FilterResonanceEvent, PulseWidthEvent } from "../src/Grammar";
+import { FilterResonanceEvent, PulseWidthEvent, ResetEvent } from "../src/Grammar";
 
 test("Grammar sets expected controller type", () => {
 
@@ -16,5 +16,15 @@ test("Grammar sets expected channel for oscillator", () => {
 
     expect(event.channel).toEqualValue(1);
     expect(event.value).toEqualValue(0x40);
+
+});
+
+test("Grammar sets expected controller type and a zero value for reset", () => {
+
+    const event = new ResetEvent(0, 2);
+
+    expect(event.controller).toEqualValue(121);
+    expect(event.channel).toEqualValue(2);
+    expect(event.value).toEqualValue(0);
 
 });

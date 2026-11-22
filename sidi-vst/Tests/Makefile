@@ -33,6 +33,7 @@ TEST_SOURCES := \
     VolumeInterpretationTests.cpp \
     PitchBendAndRpnRangeInterpretationTests.cpp \
     AdsrWorkaroundInterpretationTests.cpp \
+    ResetInterpretationTests.cpp \
     AdsrWorkaroundEngineTests.cpp
 
 OBJECTS := \

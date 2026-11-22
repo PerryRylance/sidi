@@ -3,12 +3,14 @@ import { SID } from "../compiled/libresidfp";
 import { Pal } from "./ClockFrequencyHz";
 import ContinuousController from "./ContinuousController";
 
-const { Attack, Decay, PulseWidth, Release, Sustain, Tri, Saw, Pulse, Noise, Gate, Sync, Ring, Test, FilterCutoff, FilterResonance, FilterEnable, FilterLowPass, FilterBandPass, FilterHighPass, Oscillator3Mute, MainVolume, AdsrWorkaroundGlobal, AdsrWorkaroundChannel } = ContinuousController;
+const { Attack, Decay, PulseWidth, Release, Sustain, Tri, Saw, Pulse, Noise, Gate, Sync, Ring, Test, FilterCutoff, FilterResonance, FilterEnable, FilterLowPass, FilterBandPass, FilterHighPass, Oscillator3Mute, MainVolume, AdsrWorkaroundGlobal, AdsrWorkaroundChannel, Reset } = ContinuousController;
 
 export default class MidiInterpreter
 {
     private attackDecay: Uint8Array = new Uint8Array(3);
     private sustainRelease: Uint8Array = new Uint8Array(3);
+    // NB: What Reset restores sustain/release to - the caller's power-on value, see the constructor
+    private readonly defaultSustainRelease: number;
     private controlRegister: Uint8Array = new Uint8Array(3);
     // NB: See flush() - the control register packs waveform select bits alongside gate/sync/ring/
     // test, but a MIDI voice change typically arrives as several same-tick CC events (eg. Noise off
@@ -47,6 +49,8 @@ export default class MidiInterpreter
         // later register write (eg. SidChipAdapter's main volume write) returns that later write's
         // value, not what's actually at the address being read. Callers wrapping an adapter that
         // applies its own power-on defaults (eg. SidChipAdapter) should pass those values in here.
+        this.defaultSustainRelease = initialSustainRelease;
+
         for (let channel = 0; channel < 3; channel++)
         {
             this.controlRegister[channel] = initialControlRegister;
@@ -235,6 +239,42 @@ export default class MidiInterpreter
         return this.adsrWorkaroundChannelEnabled[channel];
     }
 
+    // NB: CC 121. Restores one oscillator to its power-on defaults. Deliberately leaves alone:
+    //   - the chip-wide state (filter mode, cutoff, resonance, volume), which other oscillators share
+    //   - the gate, so a reset can never cut a sounding note, and lastPressedKey with it, so that
+    //     note's note off still finds its key and releases the gate (clearing the key while the gate
+    //     is high would strand the note)
+    // The waveform bits go through the shadow register and flush() like every other waveform change,
+    // so a reset followed by a new waveform in the same tick never exposes an empty one to the chip.
+    private resetOscillator(channel: number): void
+    {
+        const offset = channel * 7;
+
+        this.controlRegister[channel] &= 0x01;
+        this.controlRegisterDirty[channel] = true;
+
+        // NB: Ends any pending ADSR hold, the real (default) values replace the priming ones
+        this.pendingAdsrRelease[channel] = false;
+        this.attackDecay[channel] = 0;
+        this.sustainRelease[channel] = this.defaultSustainRelease;
+        this.sid.write(offset + 5, this.attackDecay[channel]);
+        this.sid.write(offset + 6, this.sustainRelease[channel]);
+
+        this.sid.write(offset + 2, 0);
+        this.sid.write(offset + 3, 0);
+
+        this.filterResonanceSelect &= ~(1 << channel);
+        this.sid.write(0x17, this.filterResonanceSelect);
+
+        this.rpnMsb[channel] = 127;
+        this.rpnLsb[channel] = 127;
+        this.maxBendSemitones[channel] = 2;
+        this.pitchBendAmount[channel] = 0;
+
+        // NB: Re-centres a note that's still sounding, no-op without one
+        this.updateFrequency(channel);
+    }
+
     private processController(event: ControllerEvent): void
     {
         switch(Number(event.controller))
@@ -367,6 +407,12 @@ export default class MidiInterpreter
             case AdsrWorkaroundChannel:
                 if(event.channel > 2) return;
                 this.adsrWorkaroundChannelEnabled[event.channel] = event.value >= 64;
+                break;
+
+            case Reset:
+                // NB: The value is ignored on purpose, the spec says it should be zero but we act regardless
+                if(event.channel > 2) return;
+                this.resetOscillator(event.channel);
                 break;
 
             case 101: // RPN MSB Selection
