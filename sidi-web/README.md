@@ -123,7 +123,7 @@ See `./scripts/generate-wav.ts` for an example that takes a TS filename as an in
 
 `npm run midi:render -- examples/song.example.ts`
 
-This script also supports `--watch`.
+This script also supports `--watch`. Any other options are passed through to the input file, which can parse them itself, e.g. `npm run midi:render -- examples/snare.example.ts --patch toosh --watch`.
 
 For developers looking to do this as part of a composition workflow with VSC, I highly recommend getting the [AudioLens](https://marketplace.visualstudio.com/items?itemName=simzhou.audiolens) extension.
 

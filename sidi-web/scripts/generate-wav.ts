@@ -7,6 +7,8 @@ import Processor from "../src/Processor";
 import SidChipAdapter from "../src/SidChipAdapter";
 import { FileWriter } from "wav";
 import loadMidiFile from "./load-midi-file";
+import yargs from "yargs";
+import { hideBin } from "yargs/helpers";
 
 const scriptPath = __filename;
 
@@ -56,9 +58,9 @@ async function render(filename: string): Promise<void> {
 // fresh process also sidesteps createSIDModule() registering a new process-level
 // "uncaughtException" listener on every call (see compiled/libresidfp.js) - reusing one process
 // across many renders would otherwise leak listeners until Node's MaxListeners warning fires.
-function renderInChildProcess(filename: string): Promise<void> {
+function renderInChildProcess(args: string[]): Promise<void> {
     return new Promise((resolve, reject) => {
-        const child = spawn(process.execPath, [...process.execArgv, scriptPath, filename], {
+        const child = spawn(process.execPath, [...process.execArgv, scriptPath, ...args], {
             stdio: "inherit"
         });
 
@@ -72,7 +74,7 @@ function renderInChildProcess(filename: string): Promise<void> {
     });
 }
 
-function watch(filename: string) {
+function watch(filename: string, args: string[]) {
     const absolutePath = path.resolve(filename);
     const dir = path.dirname(absolutePath);
     const base = path.basename(absolutePath);
@@ -91,7 +93,7 @@ function watch(filename: string) {
         rerenderQueued = false;
 
         try {
-            await renderInChildProcess(filename);
+            await renderInChildProcess(args);
         } catch (err) {
             console.error(err);
         } finally {
@@ -123,21 +125,30 @@ function watch(filename: string) {
 }
 
 async function main() {
-    const filename = process.argv[2];
-    const watchFlag = process.argv.includes("--watch");
+    // NB: Unknown options are deliberately allowed, anything this script doesn't consume is for the
+    // input file, which can parse process.argv itself (eg. examples/snare.example.ts takes --patch).
+    const rawArgs = hideBin(process.argv);
+    const argv = await yargs(rawArgs)
+        .scriptName("npm run midi:render --")
+        .usage("$0 <file> [options]\n\nRender a MIDI file, or a TS file whose default export is one, to ./rendered")
+        .demandCommand(1, "Please supply a .ts or .mid file")
+        .option("watch", { type: "boolean", default: false, describe: "Re-render whenever the file changes" })
+        .strict(false)
+        .parseAsync();
 
-    if (!filename) {
-        console.error("Usage: npm run midi:render -- <file.ts|.mid> [--watch]");
-        process.exit(1);
-    }
+    const file = String(argv._[0]);
 
-    if (watchFlag) {
-        await renderInChildProcess(filename);
-        watch(filename);
+    if (argv.watch) {
+        // NB: Renders run in a child process (see renderInChildProcess), handed the same arguments
+        // with watching switched off, so it renders once and exits. Later flags win in yargs.
+        const childArgs = [...rawArgs, "--no-watch"];
+
+        await renderInChildProcess(childArgs);
+        watch(file, childArgs);
         return;
     }
 
-    await render(filename);
+    await render(file);
 }
 
 main().catch((err) => {
