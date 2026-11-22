@@ -20,19 +20,46 @@ const msPerTick = 60000 / 120 / ppqn;
 
 const hz = (frequency: number) => 69 + 12 * Math.log2(frequency / 440);
 
-// NB: Letters are the waveforms: p pulse, t triangle, s saw, n noise
-type Wave = { wave: string, key: [number, number], filter?: [number, number] };
-type Segment = { ms: [number, number], step?: number, waves: Wave[] };
+type Waveform = "pulse" | "triangle" | "saw" | "noise";
+
+/** A MIDI note number. For a tone it's the pitch, for noise it's the brightness (see the guide above the patches) */
+type Key = number;
+
+/** Start and end, interpolated linearly across whatever it's attached to */
+type Sweep<T = number> = [from: T, to: T];
+
+type Wave = {
+    /** What to play for this step. An array layers waveforms, but noise locks up when combined with another */
+    wave: Waveform | Waveform[],
+    key: Sweep<Key>,
+    /** Route this step through the filter, sweeping the cutoff (0 - 127) */
+    filter?: Sweep
+};
+
+type Segment = {
+    /** Start and end, in ms from the note on */
+    ms: Sweep,
+    /** Ms between steps, default 1. Each step plays the next entry of waves, wrapping round */
+    step?: number,
+    waves: Wave[]
+};
+
 type Patch = {
     segments: Segment[],
-    end: number,                                    // NB: Note off, ms
-    decay: number, sustain: number,
+    /** When the note off lands, in ms. A slow decay delays the actual cut by up to ~33ms (the ADSR bug) */
+    end: number,
+    /** 0 - 127, mapped to the SID's 4 bit envelope. Use 0 for a hard cut, see the guide above the patches */
+    decay: number,
+    /** 0 - 127. Sets the tail level when decay is 0 */
+    sustain: number,
+    /** Filter mode and resonance (0 - 127) are chip-wide. Cutoff is swept per wave, see Wave.filter */
     filter?: { lp?: boolean, bp?: boolean, hp?: boolean, resonance: number },
+    /** 0 - 127, default 0x40 (50%) */
     pulseWidth?: number
 };
 
-const noise = (from: number, to = from, filter?: [number, number]): Wave => ({ wave: "n", key: [from, to], filter });
-const tone = (wave: string, from: number, to = from): Wave => ({ wave, key: [from, to] });
+const noise = (from: Key, to = from, filter?: Sweep): Wave => ({ wave: "noise", key: [from, to], filter });
+const tone = (wave: Waveform, from: Key, to = from): Wave => ({ wave, key: [from, to] });
 
 // NB: Keys are MIDI note numbers, hz() above converts if you'd rather think in frequency. Noise "key"
 // is its brightness: roughly 48 is ~1kHz centroid, 60 ~2kHz, 72 ~3kHz, 84 ~4.5kHz, 96 ~6.5kHz, and
@@ -43,48 +70,48 @@ const tone = (wave: string, from: number, to = from): Wave => ({ wave, key: [fro
 // a tonal body that peaks 30-60ms in, then noise. Patches ending in a hard cut use decay 0 with
 // sustain setting the tail level, since a decay slower than release stalls the note off by up to
 // ~33ms (the ADSR bug again), whereas the decaying ones only get a late, inaudible cut.
-const patches: Record<string, Patch> = {
+export const patches = {
     kursh: {
         end: 200, decay: 0, sustain: 127,
         segments: [
-            { ms: [0, 10], step: 1, waves: [{ wave: "n", key: [62, 62] }] },
-            { ms: [10, 200], step: 2, waves: [{ wave: "n", key: [56, 56] }, { wave: "t", key: [65, 65] }] }
+            { ms: [0, 10], step: 1, waves: [{ wave: "noise", key: [62, 62] }] },
+            { ms: [10, 200], step: 2, waves: [{ wave: "noise", key: [56, 56] }, { wave: "triangle", key: [65, 65] }] }
         ]
     },
     punch: {
         end: 200, decay: 0, sustain: 95,
         segments: [
-            { ms: [0, 8], step: 1, waves: [{ wave: "n", key: [78, 78] }] },
-            { ms: [8, 14], step: 2, waves: [{ wave: "n", key: [76, 76] }, { wave: "p", key: [52, 45] }] },
-            { ms: [14, 64], step: 1, waves: [{ wave: "p", key: [52, 45] }] },
-            { ms: [64, 200], step: 3, waves: [{ wave: "n", key: [76, 84] }] }
+            { ms: [0, 8], step: 1, waves: [{ wave: "noise", key: [78, 78] }] },
+            { ms: [8, 14], step: 2, waves: [{ wave: "noise", key: [76, 76] }, { wave: "pulse", key: [52, 45] }] },
+            { ms: [14, 64], step: 1, waves: [{ wave: "pulse", key: [52, 45] }] },
+            { ms: [64, 200], step: 3, waves: [{ wave: "noise", key: [76, 84] }] }
         ]
     },
     tooch: {
         end: 160, decay: 0, sustain: 111,
         segments: [
-            { ms: [0, 10], step: 1, waves: [{ wave: "n", key: [84, 84] }] },
-            { ms: [10, 30], step: 2, waves: [{ wave: "n", key: [92, 92] }, { wave: "n", key: [92, 92] }, { wave: "p", key: [67, 55] }] },
-            { ms: [30, 60], step: 1, waves: [{ wave: "p", key: [67, 55] }] },
-            { ms: [60, 160], step: 3, waves: [{ wave: "n", key: [83, 83] }] }
+            { ms: [0, 10], step: 1, waves: [{ wave: "noise", key: [84, 84] }] },
+            { ms: [10, 30], step: 2, waves: [{ wave: "noise", key: [92, 92] }, { wave: "noise", key: [92, 92] }, { wave: "pulse", key: [67, 55] }] },
+            { ms: [30, 60], step: 1, waves: [{ wave: "pulse", key: [67, 55] }] },
+            { ms: [60, 160], step: 3, waves: [{ wave: "noise", key: [83, 83] }] }
         ]
     },
     toosh: {
         end: 255, decay: 64, sustain: 8,
         segments: [
-            { ms: [0, 10], step: 1, waves: [{ wave: "n", key: [84, 84] }] },
-            { ms: [10, 24], step: 2, waves: [{ wave: "n", key: [98, 98] }, { wave: "n", key: [98, 98] }, { wave: "t", key: [56, 48] }] },
-            { ms: [24, 63], step: 1, waves: [{ wave: "t", key: [56, 48] }] },
-            { ms: [63, 285], step: 3, waves: [{ wave: "n", key: [78, 64] }] }
+            { ms: [0, 10], step: 1, waves: [{ wave: "noise", key: [84, 84] }] },
+            { ms: [10, 24], step: 2, waves: [{ wave: "noise", key: [98, 98] }, { wave: "noise", key: [98, 98] }, { wave: "triangle", key: [56, 48] }] },
+            { ms: [24, 63], step: 1, waves: [{ wave: "triangle", key: [56, 48] }] },
+            { ms: [63, 285], step: 3, waves: [{ wave: "noise", key: [78, 64] }] }
         ]
     },
     tursh: {
         end: 110, decay: 64, sustain: 24,
         segments: [
-            { ms: [0, 8], step: 1, waves: [{ wave: "n", key: [88, 88] }] },
-            { ms: [8, 24], step: 2, waves: [{ wave: "n", key: [96, 96] }, { wave: "n", key: [96, 96] }, { wave: "n", key: [96, 96] }, { wave: "n", key: [96, 96] }, { wave: "p", key: [52, 55] }] },
-            { ms: [24, 60], step: 1, waves: [{ wave: "p", key: [52, 55] }] },
-            { ms: [60, 135], step: 3, waves: [{ wave: "n", key: [93, 93] }] }
+            { ms: [0, 8], step: 1, waves: [{ wave: "noise", key: [88, 88] }] },
+            { ms: [8, 24], step: 2, waves: [{ wave: "noise", key: [96, 96] }, { wave: "noise", key: [96, 96] }, { wave: "noise", key: [96, 96] }, { wave: "noise", key: [96, 96] }, { wave: "pulse", key: [52, 55] }] },
+            { ms: [24, 60], step: 1, waves: [{ wave: "pulse", key: [52, 55] }] },
+            { ms: [60, 135], step: 3, waves: [{ wave: "noise", key: [93, 93] }] }
         ]
     },
     // NB: Earlier hand-tuned patch: pulse click and body, then a band pass swept noise tail
@@ -92,18 +119,20 @@ const patches: Record<string, Patch> = {
         end: 190, decay: 0x28, sustain: 0,
         filter: { bp: true, resonance: 80 },
         segments: [
-            { ms: [0, 2], waves: [tone("p", 72)] },
-            { ms: [2, 14], step: 1, waves: [tone("p", 61, 55)] },
-            { ms: [14, 30], step: 2, waves: [noise(76), noise(76), tone("p", 55)] },
+            { ms: [0, 2], waves: [tone("pulse", 72)] },
+            { ms: [2, 14], step: 1, waves: [tone("pulse", 61, 55)] },
+            { ms: [14, 30], step: 2, waves: [noise(76), noise(76), tone("pulse", 55)] },
             { ms: [30, 60], step: 3, waves: [noise(76, 70)] },
             { ms: [60, 180], step: 3, waves: [noise(70, 62, [60, 30])] }
         ]
     }
-};
+} satisfies Record<string, Patch>;
+
+type PatchName = keyof typeof patches;
 
 // NB: Other arguments (the file, --watch) belong to scripts/generate-wav.ts, so don't be strict about them
 const { patch: selected } = yargs(hideBin(process.argv))
-    .option("patch", { type: "string", choices: Object.keys(patches), default: "tooch", describe: "Which snare patch to render" })
+    .option("patch", { type: "string", choices: Object.keys(patches) as PatchName[], default: "tooch" satisfies PatchName, describe: "Which snare patch to render" })
     .strict(false)
     .help(false)
     .version(false)
@@ -138,15 +167,34 @@ const schedule = (steps: Step[], totalTicks: number): Event[] => {
 // NB: A tick's events share one delta, carried by the first
 const first = (delta: number, events: Event[]) => { events[0].delta = delta; return events; };
 
+const waveformEvents = [
+    ["pulse", PulseEvent],
+    ["triangle", TriangleEvent],
+    ["saw", SawEvent],
+    ["noise", NoiseEvent]
+] as const;
+
 const lerp = (range: [number, number], t: number) => range[0] + (range[1] - range[0]) * t;
 
-const snare = (patch: Patch) => {
+export const snare = (patch: Patch) => {
 
     const steps: Step[] = [];
     const at = (ms: number, events: (delta: number) => Event[]) => steps.push({ ms, events });
 
-    // NB: Control register changes are batched per tick and flushed together, so waveform swaps never
-    // expose an all-zero waveform to the chip. First event in a tick takes the delta.
+    // NB: Only what changed since the previous step is sent. ResetEvent (below) puts the oscillator
+    // in a known state at the start of every hit, so that's what the first step is compared against.
+    // Control register changes within a tick are batched and flushed together, so waveform swaps never
+    // expose an all-zero waveform to the chip.
+    const waveforms = { pulse: false, triangle: false, saw: false, noise: false };
+    let filtered = false;
+    let bendAmount = 0;
+    let cutoff: number | undefined;
+
+    const usesPulse = patch.segments.some(({ waves }) => waves.some(({ wave }) => [wave].flat().includes("pulse")));
+
+    if (usesPulse)
+        at(0, () => [new PulseWidthEvent(0, 0, patch.pulseWidth ?? 0x40)]);
+
     for (const { ms: [from, to], step = 1, waves } of patch.segments)
     {
         for (let ms = from, i = 0; ms < to; ms += step, i++)
@@ -154,16 +202,36 @@ const snare = (patch: Patch) => {
             const t = (ms - from) / (to - from);
             const { wave, key, filter } = waves[i % waves.length];
 
-            at(ms, delta => first(delta, [
-                ...(ms === 0 ? [new PulseWidthEvent(0, 0, patch.pulseWidth ?? 0x40)] : []),
-                ...(filter ? [new FilterCutoffEvent(0, Math.round(lerp(filter, t)))] : []),
-                new FilterEnableEvent(0, 0, !!filter),
-                new PitchWheelEvent().amount(bend(lerp(key, t))),
-                new PulseEvent(0, 0, wave.includes("p")),
-                new TriangleEvent(0, 0, wave.includes("t")),
-                new SawEvent(0, 0, wave.includes("s")),
-                new NoiseEvent(0, 0, wave.includes("n"))
-            ]));
+            const events: Event[] = [];
+
+            if (filter)
+            {
+                const value = Math.round(lerp(filter, t));
+
+                if (value !== cutoff)
+                    events.push(new FilterCutoffEvent(0, cutoff = value));
+            }
+
+            if (!!filter !== filtered)
+                events.push(new FilterEnableEvent(0, 0, filtered = !!filter));
+
+            const amount = bend(lerp(key, t));
+
+            if (amount !== bendAmount)
+                events.push(new PitchWheelEvent().amount(bendAmount = amount));
+
+            const wanted = [wave].flat();
+
+            for (const [waveform, EventType] of waveformEvents)
+            {
+                const on = wanted.includes(waveform);
+
+                if (on !== waveforms[waveform])
+                    events.push(new EventType(0, 0, waveforms[waveform] = on));
+            }
+
+            if (events.length)
+                at(ms, delta => first(delta, events));
         }
     }
 
@@ -190,7 +258,7 @@ const snare = (patch: Patch) => {
 
 };
 
-const patch = patches[selected];
+const patch: Patch = patches[selected as PatchName];
 
 const file = new File()
     .tracks([

@@ -3,7 +3,7 @@
   "author": "Perry Rylance",
   "license": "MIT",
   "description": "A MIDI interface for a web emulation of the famous SID chip",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "keywords": [
     "midi",
     "sid",
@@ -67,7 +67,7 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
     "@perry-rylance/midi": "^1.2.2",
-    "@perry-rylance/midi-macros": "^0.0.3",
+    "@perry-rylance/midi-macros": "^0.0.4",
     "@types/audioworklet": "^0.0.100",
     "@types/node": "^25.9.3",
     "@types/wav": "^1.0.4",

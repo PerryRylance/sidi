@@ -1,6 +1,7 @@
-import { ChannelAftertouchEvent, File, NoteOffEvent, NoteOnEvent, PitchBendRangeEventsFactory, PitchWheelEvent, SetTempoEvent, Track } from "@perry-rylance/midi";
+import { AftertouchEvent, ChannelAftertouchEvent, Event, File, NoteOffEvent, NoteOnEvent, PitchBendRangeEventsFactory, PitchWheelEvent, SetTempoEvent, Track } from "@perry-rylance/midi";
 import { AdsrWorkaroundChannelEvent, AdsrWorkaroundGlobalEvent, DecayEvent, FilterBandPassEvent, FilterCutoffEvent, FilterEnableEvent, FilterLowPassEvent, FilterResonanceEvent, NoiseEvent, PulseEvent, PulseWidthEvent, SawEvent, SustainEvent, TriangleEvent } from "../src/Grammar";
-import { ramp, repeat, channel, parallel, interpolate, cycle } from "@perry-rylance/midi-macros";
+import { ramp, repeat, channel, parallel, interpolate, cycle, fit } from "@perry-rylance/midi-macros";
+import { snare, patches } from "./snare.example";
 
 const bpm = 185;
 const ppqn = 480;
@@ -28,78 +29,16 @@ const percussion = {
     },
     snare: (delta: number = 0) => {
 
-        const pitch = 53;
+        const measure = (events: Event[]) => events
+            .map(event => Number(event.delta))
+            .reduce((prev, curr) => prev + curr);
 
-        return [
+        const original = snare(patches.tooch);
+        const fitted = fit(ppqn, original, (delta) => new AftertouchEvent(delta));
 
-            new SawEvent().enabled(false),
-                ...PitchBendRangeEventsFactory.create(2, 12),
-                new DecayEvent().value(0x4F),
-                new SustainEvent().value(0),
-                new FilterEnableEvent().enabled(true),
+        fitted[0].delta = delta;
 
-                new FilterLowPassEvent().enabled(true),
-            new FilterBandPassEvent().enabled(true),
-            new FilterResonanceEvent().value(0x7F),
-
-
-
-            new NoteOnEvent(delta).key(pitch),
-                    ...ramp(ppqn / 2, 24 * 2, 0x3F, 0x1A, (delta, value, index) => [
-                        new FilterCutoffEvent(0, Math.round(value)),
-                        ...(index % 2 === 0 ?
-                        [
-                            new NoiseEvent(delta).enabled(false),
-                            new PitchWheelEvent().amount(0),
-                            new TriangleEvent(0).enabled(true)
-                        ] :
-                        [
-                            new FilterCutoffEvent(0, Math.round(value)),
-                            new TriangleEvent(delta).enabled(false),
-                            new PitchWheelEvent().amount(1),
-                            new NoiseEvent(0).enabled(true)
-                        ])
-                    ]),
-                    new NoteOffEvent().key(pitch),
-                    new ChannelAftertouchEvent(ppqn / 2)
-
-            /*new PulseEvent().enabled(false),
-
-            ...PitchBendRangeEventsFactory.create(2, 12),
-            new DecayEvent().value(0x4F),
-            new SustainEvent().value(0),
-
-            new FilterEnableEvent().enabled(true),
-            new FilterLowPassEvent().enabled(true),
-            new FilterBandPassEvent().enabled(true),
-            new FilterResonanceEvent().value(0x7F),
-
-            new NoteOnEvent().key(pitch).delta(delta),
-            ...ramp(ppqn / 2, 24 * 2, 0x3F, 0x1A, (delta, value, index) => [
-                new FilterCutoffEvent(0, Math.round(value)),
-                ...(index % 2 === 0 ?
-                [
-                    new NoiseEvent(delta).enabled(false),
-                    new PitchWheelEvent().amount(0),
-                    new TriangleEvent(0).enabled(true)
-                ] :
-                [
-                    new FilterCutoffEvent(0, Math.round(value)),
-                    new TriangleEvent(delta).enabled(false),
-                    new PitchWheelEvent().amount(1),
-                    new NoiseEvent(0).enabled(true)
-                ])
-            ]),
-            new NoteOffEvent().key(pitch),
-            new ChannelAftertouchEvent(ppqn / 2),
-
-            new FilterLowPassEvent().enabled(false),
-            new FilterBandPassEvent().enabled(false),
-            new FilterEnableEvent().enabled(false),
-
-            new NoiseEvent().enabled(false),
-            new PulseEvent().enabled(true)*/
-        ];
+        return fitted;
         
     }
 }
