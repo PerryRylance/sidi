@@ -1,5 +1,5 @@
 import { ChannelAftertouchEvent, Event, File, NoteOffEvent, NoteOnEvent, PitchBendRangeEventsFactory, PitchWheelEvent, Track } from "@perry-rylance/midi";
-import { AdsrWorkaroundChannelEvent, AdsrWorkaroundGlobalEvent, DecayEvent, FilterBandPassEvent, FilterCutoffEvent, FilterEnableEvent, FilterHighPassEvent, FilterLowPassEvent, FilterResonanceEvent, NoiseEvent, PulseEvent, PulseWidthEvent, ReleaseEvent, SawEvent, SustainEvent, TriangleEvent } from "../src/Grammar";
+import { AdsrWorkaroundChannelEvent, AdsrWorkaroundGlobalEvent, DecayEvent, FilterBandPassEvent, FilterCutoffEvent, FilterEnableEvent, FilterHighPassEvent, FilterLowPassEvent, FilterResonanceEvent, NoiseEvent, PulseEvent, PulseWidthEvent, ResetEvent, SawEvent, SustainEvent, TriangleEvent } from "../src/Grammar";
 import { channel, repeat } from "@perry-rylance/midi-macros";
 import yargs from "yargs";
 import { hideBin } from "yargs/helpers";
@@ -171,11 +171,13 @@ const snare = (patch: Patch) => {
     at(0, () => [new NoteOnEvent().key(pitch)]);
     at(patch.end, delta => [new NoteOffEvent(delta).key(pitch)]);
 
-    // NB: Everything the sound depends on is set here, per hit, so the oscillator can be handed to other
-    // sounds in between. Waveform bits, pulse width, pitch and the voice's filter routing are set by the
-    // steps above. The filter mode and resonance are chip-wide, so other voices routed through the
-    // filter will hear them.
+    // NB: Starts from a reset oscillator (CC 121), so nothing a previous sound left behind (waveform,
+    // pulse width, envelope, filter routing, bend and bend range) leaks into this one, and the
+    // oscillator can be handed to other sounds in between. It restores release to 0, which this
+    // drum relies on (see above). The filter mode and resonance are chip-wide and not reset by it,
+    // so they're set here, and other voices routed through the filter will hear them.
     return [
+        new ResetEvent(),
         new FilterLowPassEvent().enabled(!!patch.filter?.lp),
         new FilterBandPassEvent().enabled(!!patch.filter?.bp),
         new FilterHighPassEvent().enabled(!!patch.filter?.hp),
@@ -183,7 +185,6 @@ const snare = (patch: Patch) => {
         ...PitchBendRangeEventsFactory.create(oscillator, bendRange),
         new DecayEvent().value(patch.decay),
         new SustainEvent().value(patch.sustain),
-        new ReleaseEvent().value(0),
         ...schedule(steps, ppqn)
     ];
 
