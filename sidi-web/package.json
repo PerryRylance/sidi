@@ -3,7 +3,7 @@
   "author": "Perry Rylance",
   "license": "MIT",
   "description": "A MIDI interface for a web emulation of the famous SID chip",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "keywords": [
     "midi",
     "sid",
@@ -25,9 +25,23 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./grammar": {
+      "import": {
+        "types": "./dist/grammar.d.mts",
+        "default": "./dist/grammar.mjs"
+      },
+      "require": {
+        "types": "./dist/grammar.d.cts",
+        "default": "./dist/grammar.cjs"
+      }
+    },
     "./helper": {
       "types": "./dist/helper.d.mts",
       "default": "./dist/helper.mjs"
+    },
+    "./render": {
+      "types": "./dist/render.d.mts",
+      "default": "./dist/render.mjs"
     },
     "./worklet": {
       "types": "./dist/SidiAudioWorkletProcessor.d.ts",
@@ -41,7 +55,7 @@
     "bin"
   ],
   "bin": {
-    "sidi-publish": "./bin/sidi-publish.mjs"
+    "sidi": "./bin/sidi.mjs"
   },
   "repository": {
     "type": "git",
@@ -54,8 +68,7 @@
   "scripts": {
     "build:wasm": "npx tsx scripts/build-wasm.ts",
     "build:worklet": "npx tsx scripts/build-worklet.ts",
-    "midi:render": "npx tsx scripts/generate-wav.ts",
-    "midi:listen": "npx tsx scripts/listen.ts",
+    "midi:render": "npx tsx scripts/render.ts",
     "midi:explain": "npx tsx scripts/explain.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
@@ -70,7 +83,6 @@
     "@perry-rylance/midi-macros": "^0.0.4",
     "@types/audioworklet": "^0.0.100",
     "@types/node": "^25.9.3",
-    "@types/wav": "^1.0.4",
     "@types/yargs": "^17.0.35",
     "@vitest/browser": "4.1.9",
     "@vitest/browser-playwright": "4.1.9",
@@ -78,20 +90,24 @@
     "console-table-printer": "^2.16.1",
     "playwright": "1.65.1",
     "rolldown-plugin-dts": "^0.27.14",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3",
     "vite": "^8.0.16",
     "vitest": "^4.1.9",
-    "wav": "^1.0.2",
     "yargs": "^17.7.3"
   },
   "engines": {
     "node": "^22.11.0 || ^24.0.0 || ^26.0.0"
   },
   "peerDependencies": {
-    "@perry-rylance/midi": "^1.2.2"
+    "@perry-rylance/midi": "^1.2.2",
+    "tsx": "^4.0.0"
   },
   "peerDependenciesMeta": {
     "@perry-rylance/midi": {
+      "optional": true
+    },
+    "tsx": {
       "optional": true
     }
   }

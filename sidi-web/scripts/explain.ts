@@ -1,6 +1,6 @@
 import { Table } from 'console-table-printer';
 import Case from "case";
-import loadMidiFile from "./load-midi-file";
+import { loadMidiFile } from "../src/render";
 import ContinuousController from '../src/ContinuousController';
 import { ControlEvent, ControllerEvent, MetaEvent, NoteEvent, NoteOffEvent, NoteOnEvent, PitchWheelEvent, SysExEvent } from '@perry-rylance/midi';
 

@@ -130,7 +130,7 @@ export const patches = {
 
 type PatchName = keyof typeof patches;
 
-// NB: Other arguments (the file, --watch) belong to scripts/generate-wav.ts, so don't be strict about them
+// NB: Other arguments (the file, --watch) belong to `sidi render` (src/render.ts), so don't be strict about them
 const { patch: selected } = yargs(hideBin(process.argv))
     .option("patch", { type: "string", choices: Object.keys(patches) as PatchName[], default: "tooch" satisfies PatchName, describe: "Which snare patch to render" })
     .strict(false)

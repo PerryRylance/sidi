@@ -9,7 +9,7 @@ export default async function renderMidiToPcm(midi: File, sampleRate: number = 4
     const sid = new SidChipAdapter(new module.SID());
     const processor = new Processor(sid, midi, sampleRate);
 
-    // NB: 1-second chunks, matching scripts/generate-wav.ts - process() only ever fills up to the
+    // NB: 1-second chunks, matching src/render.ts - process() only ever fills up to the
     // buffer it's given, so a fixed-size chunk accumulated in a loop handles a file of any length,
     // unlike guessing a single upfront buffer size large enough for the whole render.
     const chunkBuffer = new Int16Array(sampleRate);

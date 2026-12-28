@@ -6,6 +6,7 @@ export { default as SidChipAdapter } from "./SidChipAdapter";
 export { default as ContinuousController } from "./ContinuousController";
 export type { ContinuousControllerValue } from "./ContinuousController";
 export * as ClockFrequencyHz from "./ClockFrequencyHz";
+export { default as renderMidiToPcm } from "./renderMidiToPcm";
 
 // NB: Needed to construct a SidChipAdapter (and therefore a Processor) - the WASM is bundled in.
 export { default as createSIDModule } from "../compiled/libresidfp";

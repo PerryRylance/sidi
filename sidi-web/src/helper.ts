@@ -10,7 +10,7 @@ export interface CreateSidiNodeOptions
     /** Sample rate to render at. Defaults to the AudioContext's `sampleRate`. */
     sampleRate?: number;
 
-    /** Override where the worklet script is loaded from (e.g. a file placed by `sidi-publish`). */
+    /** Override where the worklet script is loaded from (e.g. a file placed by `sidi publish`). */
     workletUrl?: string | URL;
 
     /**
@@ -99,7 +99,7 @@ function waitUntilReady(node: AudioWorkletNode, timeoutMs: number): Promise<void
         if(Number.isFinite(timeoutMs))
             timer = setTimeout(
                 () => settle(new SidiWorkletError(
-                    `The SIDI worklet didn't report ready within ${timeoutMs}ms. If you load it from a file copied with sidi-publish, it may be from an older version - run sidi-publish again.`
+                    `The SIDI worklet didn't report ready within ${timeoutMs}ms. If you load it from a file copied with "sidi publish", it may be from an older version - run it again.`
                 )),
                 timeoutMs
             );

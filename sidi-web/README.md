@@ -26,14 +26,14 @@ await context.resume(); // NB: Browsers only allow this after a user gesture, e.
 
 ### Without the helper
 
-If your build setup can't resolve the worklet for you, copy it somewhere your server serves statically, using the `sidi-publish` command with a destination path:
+If your build setup can't resolve the worklet for you, copy it somewhere your server serves statically, using the `sidi publish` command with a destination path:
 
 ```
-npx sidi-publish public/
+npx sidi publish public/
 ```
 
 - If the destination is a directory (it's created if it doesn't exist), the file keeps its name: `public/SidiAudioWorkletProcessor.js`.
-- If the destination ends in `.js` or `.mjs`, it's written to exactly that path: `npx sidi-publish public/js/sidi.js`.
+- If the destination ends in `.js` or `.mjs`, it's written to exactly that path: `npx sidi publish public/js/sidi.js`.
 
 Then load it from wherever your server exposes it. The helper accepts the URL:
 
@@ -53,7 +53,7 @@ const node = new AudioWorkletNode(context, "sidi-audio-worklet-processor", {
 
 If you build the `AudioWorkletNode` yourself, the worklet reports over `node.port`: `{ type: "ready" }` once the emulator has loaded, or `{ type: "error", message }` if it fails. Listen for these, because an async failure inside a worklet is otherwise silent. A processor that throws while starting (for example on invalid MIDI data) fires `node.onprocessorerror` instead.
 
-The copied file is a snapshot of the installed version, so run `sidi-publish` again after upgrading the package. To do that automatically, add it to a script in your own `package.json`, for example `"postinstall": "sidi-publish public/"`.
+The copied file is a snapshot of the installed version, so run `sidi publish` again after upgrading the package. To do that automatically, add it to a script in your own `package.json`, for example `"postinstall": "sidi publish public/"`.
 
 ### API
 
@@ -89,9 +89,31 @@ try {
 }
 ```
 
-"Never reported ready" most often means the worklet file is from an older version than the helper, for example a copy made by `sidi-publish` before an upgrade.
+"Never reported ready" most often means the worklet file is from an older version than the helper, for example a copy made by `sidi publish` before an upgrade.
+
+## Grammar
+
+The SID's parameters (waveforms, ADSR, pulse width, filter...) are driven by MIDI controller events. `@perry-rylance/sidi/grammar` exports a named event class for each, so you don't have to remember controller numbers:
+
+```ts
+import { File, Track, NoteOnEvent } from "@perry-rylance/midi";
+import { PulseEvent, PulseWidthEvent, FilterCutoffEvent } from "@perry-rylance/sidi/grammar";
+
+const midi = new File().tracks([
+    new Track().events([
+        new PulseEvent(0, 0, true),         // delta, oscillator (0-2), enable
+        new PulseWidthEvent(0, 0, 0x40),    // delta, oscillator, value
+        new FilterCutoffEvent(0, 0x60),     // delta, value
+        new NoteOnEvent(0, 0, 60, 127),
+    ]),
+]);
+```
+
+These are ordinary `ControllerEvent`s from [`@perry-rylance/midi`](https://www.npmjs.com/package/@perry-rylance/midi), which you need installed. It's a small separate entry, so importing it doesn't pull in the emulator.
 
 ## Usage (Node)
+
+The library entry needs [`@perry-rylance/midi`](https://www.npmjs.com/package/@perry-rylance/midi) installed alongside it (the browser helper and worklet don't).
 
 If you would prefer to generate PCM data directly:
 
@@ -119,13 +141,49 @@ Please note that this example won't render anything, you need to:
 - Size your buffer accordingly
 - Do something with the buffered data (eg write to disk)
 
-See `./scripts/generate-wav.ts` for an example that takes a TS filename as an input, takes the MIDI exported from that file and outputs a rendered WAV to the `./rendered` directory. You can use that like so:
+## Rendering to WAV
 
-`npm run midi:render -- examples/song.example.ts`
+The package ships a `sidi render` command, which renders a `.mid` file - or a script whose default export is a `File` from `@perry-rylance/midi` - to a 16-bit mono WAV:
 
-This script also supports `--watch`. Any other options are passed through to the input file, which can parse them itself, e.g. `npm run midi:render -- examples/snare.example.ts --patch toosh --watch`.
+```
+npx sidi render song.ts --watch
+```
 
-For developers looking to do this as part of a composition workflow with VSC, I highly recommend getting the [AudioLens](https://marketplace.visualstudio.com/items?itemName=simzhou.audiolens) extension.
+| Option | |
+| --- | --- |
+| `--watch` | Re-render whenever the file changes. |
+| `--out-dir <dir>` | Directory to write to. Defaults to `./rendered`; the file is named after the input. |
+| `--output <file>` | Exact path of the WAV, instead of `<out-dir>/<name>.wav`. |
+| `--sample-rate <hz>` | Defaults to 44100. |
+
+The file must be the first argument after `render`. Any option not listed is left for your script, which can read it from `process.argv`, e.g. `npx sidi render snare.ts --patch toosh --watch`.
+
+To render TypeScript, install [tsx](https://www.npmjs.com/package/tsx) in your project (`npm install --save-dev tsx`) - `sidi render` finds and uses it by itself. JavaScript and `.mid` files need nothing extra.
+
+The same thing is available from code, in Node, as `@perry-rylance/sidi/render`:
+
+```ts
+import { renderFile, watchFile } from "@perry-rylance/sidi/render";
+
+await renderFile("song.mid", { outDir: "rendered" });    // resolves to the path written
+
+const watcher = watchFile("song.ts", { outDir: "rendered", onRender: (error) => console.log(error ?? "Rendered") });
+// ...
+watcher.close();
+```
+
+| Export | |
+| --- | --- |
+| `renderFile(input, options?)` | Renders a `.mid` or script to a WAV, in this process. Options: `outDir`, `output`, `sampleRate`. |
+| `watchFile(input, options?)` | Renders now and on every change, each time in a fresh process (so edits are always picked up, and tsx is used for TypeScript). Also takes `args` for your script, and `onRender`. |
+| `renderMidiToWavFile(midi, outputPath, options?)` | Renders a `File` you already have. |
+| `loadMidiFile(filename)` | Loads a `.mid`, or a script's default export, as a `File`. |
+
+If you want samples rather than a file, `renderMidiToPcm(midi, sampleRate?)` from the main entry resolves to a `Float32Array`.
+
+Within this repo, `npm run midi:render -- examples/song.example.ts --watch` runs the same command from source.
+
+For a composition workflow in VS Code, I highly recommend getting the [AudioLens](https://marketplace.visualstudio.com/items?itemName=simzhou.audiolens) extension.
 
 ## Building
 
@@ -154,6 +212,6 @@ This compiles `agents/SID_bindings.cpp` against `../libresidfp-main/src` into `c
 ### Running
 - `npm test` runs the unit tests against `src/`.
 - `npm run typecheck` type-checks the whole project.
-- `npm run test:dist` builds the package, then checks the built output the way a consumer would: `attw` for type resolution, then real Chromium, Firefox and WebKit, and real Node on each supported version: 22, 24 and 26 (the worklet and library load and render, the Vite asset URL resolves, the `sidi-publish` CLI works). The browser and Node tests run in Docker containers (`docker compose`), so you'll need Docker running. `npm run test:dist:node` runs just the Node matrix.
+- `npm run test:dist` builds the package, then checks the built output the way a consumer would: `attw` for type resolution, then real Chromium, Firefox and WebKit, and real Node on each supported version: 22, 24 and 26 (the worklet and library load and render, the Vite asset URL resolves, the `sidi` CLI publishes the worklet and renders WAVs). The browser and Node tests run in Docker containers (`docker compose`), so you'll need Docker running. `npm run test:dist:node` runs just the Node matrix.
 
 `npm publish` runs all three first (`prepublishOnly`), and stops if any fail.

@@ -20,7 +20,7 @@ function fakeWorklet(body: string): string
 
 describe("built helper (dist/helper.mjs)", () =>
 {
-    it("creates a node using an explicit workletUrl (as a sidi-publish'd file would be loaded)", async () =>
+    it("creates a node using an explicit workletUrl (as a file copied by `sidi publish` would be loaded)", async () =>
     {
         const midi = await (await fetch(midiUrl)).arrayBuffer();
         const context = new OfflineAudioContext(1, 44100, 44100);
@@ -72,7 +72,7 @@ describe("built helper (dist/helper.mjs)", () =>
             const error = await createSidiNode(context, new ArrayBuffer(0), { workletUrl, readyTimeoutMs: 300 }).catch((e) => e);
 
             expect(error).toBeInstanceOf(SidiWorkletError);
-            expect(error.message).toContain("sidi-publish");
+            expect(error.message).toContain("sidi publish");
         });
 
         it("rejects, rather than hanging, when the worklet's constructor throws", async () =>
