@@ -1,7 +1,6 @@
 node_modules/
 compiled/libresidfp.js
-rendered/*.wav
-rendered/*.csv
+rendered/*
 dist/*
 !dist/.gitkeep
 scratch/*.ts
