@@ -185,8 +185,9 @@ void NewProjectAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, j
     // driven by LogPanel::visibilityChanged) - the string building is the expensive part,
     // not just the FIFO write, so gating only the write would leave most of the cost behind.
     // Deliberately logs the buffer exactly as it arrived, ahead of AdsrWorkaroundEngine's own
-    // interpretation - the point of this log is to see what actually came from the host, not
-    // which of these messages the engine deferred to a later block.
+    // interpretation - the point of this log is to see what actually came from the host, and
+    // when, not when the engine got round to playing it (40ms later, while the ADSR workaround
+    // is on).
     if (midiLog.isActive())
         for (const auto metadata : midiMessages)
             midiLog.add (formatMidiMessageForLog (metadata.getMessage(), metadata.samplePosition));

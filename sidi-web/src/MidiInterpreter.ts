@@ -27,6 +27,7 @@ export default class MidiInterpreter
     private adsrWorkaroundGlobalEnabled: boolean = false;
     private adsrWorkaroundChannelEnabled: boolean[] = [false, false, false];
     private pendingAdsrRelease: boolean[] = [false, false, false];
+    private hardRestartActive: boolean[] = [false, false, false];
 
     private rpnMsb: Uint8Array = new Uint8Array([127, 127, 127]);
     private rpnLsb: Uint8Array = new Uint8Array([127, 127, 127]);
@@ -140,6 +141,15 @@ export default class MidiInterpreter
             this.sid.write(offset + 5, 0x00);
             this.sid.write(offset + 6, 0xF0);
         }
+        else if (this.hardRestartActive[event.channel])
+        {
+            // NB: Hard restarted for a note that then arrived with the workaround off (it was turned
+            // off in between). The restart left the gate off, so there's a clean edge to be had below,
+            // but its envelope values have to make way for the patch's real ones here, since nothing
+            // is going to release a hold.
+            this.sid.write(offset + 5, this.attackDecay[event.channel]);
+            this.sid.write(offset + 6, this.sustainRelease[event.channel]);
+        }
         else if (this.controlRegister[event.channel] & 0x01)
         {
             // NB: The envelope generator only (re)starts on a 0->1 GATE transition
@@ -154,6 +164,8 @@ export default class MidiInterpreter
             // zero-write, so this only runs when that branch didn't.
             this.sid.write(offset + 4, this.controlRegister[event.channel] & ~0x01);
         }
+
+        this.hardRestartActive[event.channel] = false;
 
         this.controlRegister[event.channel] |= 0x01;
         this.sid.write(offset + 4, this.controlRegister[event.channel]);
@@ -178,6 +190,15 @@ export default class MidiInterpreter
         {
             const offset = event.channel * 7;
             this.controlRegister[event.channel] &= ~0x01;
+
+            // NB: A hard restart got here first (see beginHardRestart) - the gate is already off,
+            // and the note is on its way out faster than its own release would take it. There's
+            // nothing left to write.
+            if (this.hardRestartActive[event.channel])
+            {
+                this.lastPressedKey[event.channel] = null;
+                return;
+            }
 
             // NB: A note off arriving mid-hold (before releaseAdsrHold's ~30ms hold
             // has elapsed) must not release using the priming ADSR values still
@@ -226,6 +247,47 @@ export default class MidiInterpreter
         this.pendingAdsrRelease[channel] = false;
     }
 
+    // NB: The other half of the workaround, and the half that actually deals with the ADSR bug.
+    // The envelope steps whenever a 15-bit rate counter reaches the period of the rate in force,
+    // and nothing ever resets that counter. A note on that switches from a slow rate (a long decay
+    // or release, so a long period) to a fast attack usually finds the counter already past the new
+    // period, so it has to run all the way round - 32768 cycles, ~33ms - before the envelope moves
+    // at all. Nothing done at the note on can avoid that, including processNoteOn's priming, which
+    // is itself a switch to a fast rate.
+    //
+    // So the switch is made early instead, here: gate off, and attack/decay and sustain/release
+    // of zero - the fastest rates there are. However long the counter then takes to come round, by
+    // the time the note on arrives (the scheduling layer calls this ~40ms ahead of it - see
+    // Processor) the envelope has run down to nothing and the counter is ticking over on the
+    // shortest period, where an attack takes hold at once. The cost is whatever was left of the
+    // previous note, which is cut off that much early.
+    //
+    // Until that note on, the envelope registers belong to the restart: changes to the patch's
+    // envelope are noted but not written (see processController), and a note off writes nothing.
+    // Mirrors sidi-vst's MidiInterpreter::beginHardRestart.
+    beginHardRestart(channel: number): void
+    {
+        const offset = channel * 7;
+
+        // NB: Ends any hold still pending from the previous note on. Its real values aren't
+        // restored - they'd only be overwritten below.
+        this.pendingAdsrRelease[channel] = false;
+        this.hardRestartActive[channel] = true;
+
+        this.controlRegister[channel] &= ~0x01;
+        this.sid.write(offset + 4, this.controlRegister[channel]);
+        this.controlRegisterDirty[channel] = false;
+
+        this.sid.write(offset + 5, 0x00);
+        this.sid.write(offset + 6, 0x00);
+    }
+
+    // NB: True from beginHardRestart(channel) until that channel's next note on (or reset).
+    isHardRestartActive(channel: number): boolean
+    {
+        return this.hardRestartActive[channel];
+    }
+
     // NB: See ContinuousController.AdsrWorkaroundGlobal/AdsrWorkaroundChannel. Global is a single
     // engine-wide flag regardless of which channel the CC arrived on; the per-channel flag only
     // has an effect while global is on. Mirrors sidi-vst's MidiInterpreter's equivalent getters.
@@ -253,8 +315,9 @@ export default class MidiInterpreter
         this.controlRegister[channel] &= 0x01;
         this.controlRegisterDirty[channel] = true;
 
-        // NB: Ends any pending ADSR hold, the real (default) values replace the priming ones
+        // NB: Ends any pending ADSR hold or hard restart, the real (default) values replace theirs
         this.pendingAdsrRelease[channel] = false;
+        this.hardRestartActive[channel] = false;
         this.attackDecay[channel] = 0;
         this.sustainRelease[channel] = this.defaultSustainRelease;
         this.sid.write(offset + 5, this.attackDecay[channel]);
@@ -366,7 +429,13 @@ export default class MidiInterpreter
                 const newVal = (currentVal & mask) | (mapped << shift);
 
                 array[event.channel] = newVal;
-                this.sid.write(address, newVal);
+
+                // NB: During a hard restart the registers have to stay on its fastest rates (see
+                // beginHardRestart). The new value is in the shadow, and reaches the chip with the
+                // rest of the patch's real values after the next note on.
+                if (!this.hardRestartActive[event.channel])
+                    this.sid.write(address, newVal);
+
                 break;
             }
             case Tri:

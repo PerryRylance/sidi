@@ -119,6 +119,16 @@ void MidiInterpreter::processNoteOn (const juce::MidiMessage& message)
         sid.write (offset + 5, 0x00);
         sid.write (offset + 6, 0xF0);
     }
+    else if (hardRestartActive[(size_t) channel].load (std::memory_order_relaxed))
+    {
+        // NB: Hard restarted for a note that then arrived with the workaround
+        // off (it was turned off in between). The restart left the gate off,
+        // so there's a clean edge to be had below, but its envelope values
+        // have to make way for the patch's real ones here, since nothing is
+        // going to release a hold.
+        sid.write (offset + 5, attackDecay[(size_t) channel]);
+        sid.write (offset + 6, sustainRelease[(size_t) channel]);
+    }
     else if ((controlRegister[(size_t) channel] & 0x01) != 0)
     {
         // NB: The envelope generator only (re)starts on a 0->1 GATE transition
@@ -134,6 +144,8 @@ void MidiInterpreter::processNoteOn (const juce::MidiMessage& message)
         sid.write (offset + 4, (uint8_t) (controlRegister[(size_t) channel] & ~0x01));
     }
 
+    hardRestartActive[(size_t) channel] = false;
+
     controlRegister[(size_t) channel] |= 0x01;
 
     sid.write (offset + 4, controlRegister[(size_t) channel]);
@@ -148,6 +160,15 @@ void MidiInterpreter::processNoteOff (const juce::MidiMessage& message)
     {
         const int offset = channel * 7;
         controlRegister[(size_t) channel] &= (uint8_t) ~0x01;
+
+        // NB: A hard restart got here first (see beginHardRestart) - the gate
+        // is already off, and the note is on its way out faster than its own
+        // release would take it. There's nothing left to write.
+        if (hardRestartActive[(size_t) channel].load (std::memory_order_relaxed))
+        {
+            lastPressedKey[(size_t) channel] = -1;
+            return;
+        }
 
         // NB: A note off arriving mid-hold (before releaseAdsrHold's ~30ms hold
         // has elapsed) must not release using the priming ADSR values still
@@ -184,6 +205,22 @@ void MidiInterpreter::releaseAdsrHold (int channel)
     pendingAdsrRelease[(size_t) channel] = false;
 }
 
+void MidiInterpreter::beginHardRestart (int channel)
+{
+    const int offset = channel * 7;
+
+    // NB: Ends any hold still pending from the previous note on. Its real
+    // values aren't restored - they'd only be overwritten below.
+    pendingAdsrRelease[(size_t) channel] = false;
+    hardRestartActive[(size_t) channel] = true;
+
+    controlRegister[(size_t) channel] &= (uint8_t) ~0x01;
+    sid.write (offset + 4, controlRegister[(size_t) channel]);
+
+    sid.write (offset + 5, 0x00);
+    sid.write (offset + 6, 0x00);
+}
+
 void MidiInterpreter::processPitchWheel (const juce::MidiMessage& message)
 {
     const int channel = message.getChannel() - 1;
@@ -216,8 +253,9 @@ void MidiInterpreter::resetOscillator (int channel)
     controlRegister[(size_t) channel] &= 0x01;
     sid.write (offset + 4, controlRegister[(size_t) channel]);
 
-    // NB: Ends any pending ADSR hold, the real (default) values replace the priming ones
+    // NB: Ends any pending ADSR hold or hard restart, the real (default) values replace theirs
     pendingAdsrRelease[(size_t) channel] = false;
+    hardRestartActive[(size_t) channel] = false;
     attackDecay[(size_t) channel] = 0;
     sustainRelease[(size_t) channel] = defaultSustainRelease;
     sid.write (offset + 5, attackDecay[(size_t) channel]);
@@ -336,7 +374,14 @@ void MidiInterpreter::processController (const juce::MidiMessage& message)
             const uint8_t newVal = (uint8_t) ((currentVal & mask) | (mapped << shift));
 
             (*array)[(size_t) channel] = newVal;
-            sid.write (address, newVal);
+
+            // NB: During a hard restart the registers have to stay on its
+            // fastest rates (see beginHardRestart). The new value is in the
+            // shadow, and reaches the chip with the rest of the patch's real
+            // values after the next note on.
+            if (! hardRestartActive[(size_t) channel].load (std::memory_order_relaxed))
+                sid.write (address, newVal);
+
             break;
         }
 

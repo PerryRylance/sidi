@@ -205,3 +205,249 @@ describe('ADSR workaround scheduling', () => {
     });
 
 });
+
+// Covers the other half of the workaround: the "hard restart" Processor schedules ahead of every note on
+// (see MidiInterpreter.beginHardRestart). Processor has the whole file, so it looks ahead for the next
+// note on of each voice with the workaround on and, restartSamples before it, takes the gate off and
+// puts the envelope on its fastest rates - whatever the previous note was doing, and whether or not its
+// note off has arrived. See adsrWorkaroundRetrigger.test.ts for why, and for what that does on a real chip.
+//
+// restartSamples = round(0.040 * 44100) = 1764.
+describe('ADSR workaround hard restart scheduling', () => {
+
+    const restartSamples = 1764;
+
+    function note(delta: number, channel: number = 0): NoteOnEvent {
+        const event = new NoteOnEvent(delta, channel);
+        event.key = 60;
+        return event;
+    }
+
+    function off(delta: number, channel: number = 0): NoteOffEvent {
+        const event = new NoteOffEvent(delta, channel);
+        event.key = 60;
+        return event;
+    }
+
+    function enableWorkaround(track: Track, channel: number = 0): void {
+        track.events.push(controllerEvent(0, 0, AdsrWorkaroundGlobal, 127));
+        track.events.push(controllerEvent(0, channel, AdsrWorkaroundChannel, 127));
+    }
+
+    // NB: Writes to one voice's control, attack/decay and sustain/release registers, as [sample, register
+    // (4, 5 or 6), value], from sample `from` up to but not including sample `to`
+    function envelopeWrites(sid: FakeSid, from: number, to: number, channel: number = 0): number[][] {
+        return sid.timedWriteLog
+            .filter(w => w.sample >= from && w.sample < to && w.offset >= channel * 7 + 4 && w.offset <= channel * 7 + 6)
+            .map(w => [w.sample, w.offset - channel * 7, w.value]);
+    }
+
+    // NB: The whole of what a hard restart at `sample` writes: gate off (0x20 being the saw waveform
+    // SidChipAdapter starts every voice on), then attack/decay and sustain/release of zero
+    const hardRestartAt = (sample: number) => [[sample, 4, 0x20], [sample, 5, 0x00], [sample, 6, 0x00]];
+
+    test('a note on is preceded, restartSamples earlier, by a hard restart', () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        enableWorkaround(track);
+        track.events.push(note(0), off(3000), note(2000), new EndOfTrackEvent(5000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(10000), 10000);
+
+        const restartAt = 5000 - restartSamples;
+
+        expect(envelopeWrites(sid, 3001, 5000)).toEqual(hardRestartAt(restartAt));
+
+        // The note on itself is as it ever was: a clean gate edge, primed, and restored holdSamples later
+        expect(envelopeWrites(sid, 5000, 10000)).toEqual([
+            [5000, 4, 0x00], [5000, 5, 0x00], [5000, 6, 0xF0], [5000, 4, 0x21],
+            [5000 + holdSamples, 5, 0xFF], [5000 + holdSamples, 6, 0xFF],
+        ]);
+
+        expect(sid.clockLog).toEqual([holdSamples, 3000 - holdSamples, restartAt - 3000, restartSamples, holdSamples, 5000 - holdSamples]);
+    });
+
+    test('a note still sounding is cut off by the hard restart, and its own note off then writes nothing', () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        enableWorkaround(track);
+
+        // The first note ends on the very sample the second begins
+        track.events.push(note(0), off(5000), note(0), new EndOfTrackEvent(5000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(10000), 10000);
+
+        const restartAt = 5000 - restartSamples;
+
+        expect(envelopeWrites(sid, holdSamples + 1, 5000)).toEqual(hardRestartAt(restartAt));
+
+        // At 5000: nothing from the note off (the gate is already off, and the real release rate mustn't
+        // replace the restart's), then the note on
+        expect(envelopeWrites(sid, 5000, 5001)).toEqual([[5000, 4, 0x00], [5000, 5, 0x00], [5000, 6, 0xF0], [5000, 4, 0x21]]);
+    });
+
+    test('a note off arriving during the hard restart writes nothing', () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        enableWorkaround(track);
+        track.events.push(note(0), off(4500), note(500), new EndOfTrackEvent(5000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(10000), 10000);
+
+        expect(envelopeWrites(sid, holdSamples + 1, 5000)).toEqual(hardRestartAt(5000 - restartSamples));
+    });
+
+    test("an envelope change arriving during the hard restart is held back until the note on's hold is released", () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        enableWorkaround(track);
+        track.events.push(note(0), off(3000), controllerEvent(1000, 0, Decay, 0), controllerEvent(0, 0, Release, 0), note(1000), new EndOfTrackEvent(5000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(10000), 10000);
+
+        expect(envelopeWrites(sid, 3001, 5000)).toEqual(hardRestartAt(5000 - restartSamples));
+        expect(envelopeWrites(sid, 5001, 10000)).toEqual([[5000 + holdSamples, 5, 0xF0], [5000 + holdSamples, 6, 0xF0]]);
+    });
+
+    test('a note on less than restartSamples after the last gets no hard restart, which would only cut that one off as it started', () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        enableWorkaround(track);
+        track.events.push(note(0), note(restartSamples - 1), new EndOfTrackEvent(5000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(8000), 8000);
+
+        expect(envelopeWrites(sid, holdSamples + 1, restartSamples - 1)).toEqual([]);
+        expect(sid.clockLog).toEqual([holdSamples, restartSamples - 1 - holdSamples, holdSamples, 5000 - holdSamples]);
+    });
+
+    test('a note on within restartSamples of the start gets as much of a hard restart as there is room for', () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        enableWorkaround(track);
+        track.events.push(note(500), new EndOfTrackEvent(5000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(5500), 5500);
+
+        // NB: After the envelope values the file itself sets at 0, whatever order the two were found in
+        expect(envelopeWrites(sid, 0, 500).slice(-3)).toEqual(hardRestartAt(0));
+        expect(sid.clockLog).toEqual([500, holdSamples, 5000 - holdSamples]);
+    });
+
+    test('a voice without the workaround gets no hard restart', () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        pushMaxAdsrValues(track, 1);
+        enableWorkaround(track, 1);
+        track.events.push(note(0, 0), off(3000, 0), note(2000, 0), new EndOfTrackEvent(5000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(10000), 10000);
+
+        expect(envelopeWrites(sid, 3001, 5000)).toEqual([]);
+        expect(sid.clockLog).toEqual([3000, 2000, 5000]);
+    });
+
+    test('a note whose voice has the workaround turned off before it plays gets no hard restart', () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        enableWorkaround(track);
+        track.events.push(note(0), off(3000), controllerEvent(1000, 0, AdsrWorkaroundChannel, 0), note(1000), new EndOfTrackEvent(5000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(10000), 10000);
+
+        expect(envelopeWrites(sid, 3001, 5000)).toEqual([]);
+    });
+
+    test('each voice is restarted ahead of its own notes', () => {
+        const { file, track } = createFile();
+
+        enableWorkaround(track, 0);
+        enableWorkaround(track, 1);
+        track.events.push(note(0, 0), note(200, 1), note(4800, 0), note(200, 1), new EndOfTrackEvent(5000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(10200), 10200);
+
+        expect(envelopeWrites(sid, 200 + holdSamples + 1, 5000, 0)).toEqual(hardRestartAt(5000 - restartSamples));
+        expect(envelopeWrites(sid, 200 + holdSamples + 1, 5200, 1)).toEqual(hardRestartAt(5200 - restartSamples));
+    });
+
+    test("a hard restart lands on its sample whatever size of buffer it's rendered in", () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        enableWorkaround(track);
+        track.events.push(note(0), off(3000), note(2000), new EndOfTrackEvent(5000));
+
+        const { processor, sid } = createProcessor(file);
+
+        for (let call = 0; call < 10; call++)
+            processor.process(new Int16Array(1000), 1000);
+
+        expect(envelopeWrites(sid, 3001, 5000)).toEqual(hardRestartAt(5000 - restartSamples));
+    });
+
+    test('a hard restart is timed in samples, not ticks, across a change of tempo', () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        enableWorkaround(track);
+
+        // Half speed from sample 1000: the 2000 ticks from there to the second note on take 4000 samples
+        const tempo = new SetTempoEvent(500);
+        tempo.bpm = bpm / 2;
+
+        track.events.push(note(0), off(500), tempo, note(2000), new EndOfTrackEvent(5000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(8000), 8000);
+
+        expect(envelopeWrites(sid, 501, 5000)).toEqual(hardRestartAt(5000 - restartSamples));
+        expect(envelopeWrites(sid, 5000, 5001).slice(-1)).toEqual([[5000, 4, 0x21]]);
+    });
+
+    test('when looping, the first note of the next pass is restarted before the end of this one', () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        enableWorkaround(track);
+        track.events.push(note(0), off(3000), new EndOfTrackEvent(2000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(12000), 12000, true);
+
+        expect(envelopeWrites(sid, 3001, 5000)).toEqual(hardRestartAt(5000 - restartSamples));
+        expect(envelopeWrites(sid, 8001, 10000)).toEqual(hardRestartAt(10000 - restartSamples));
+    });
+
+    test('when not looping, nothing is restarted at the end of the file', () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        enableWorkaround(track);
+        track.events.push(note(0), off(3000), new EndOfTrackEvent(2000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(5000), 5000);
+
+        expect(envelopeWrites(sid, 3001, 5000)).toEqual([]);
+    });
+
+});
+

@@ -374,6 +374,169 @@ describe.each([0, 1, 2])('with midi channel %i', (channel) => {
             expect(sid.read(adsrOffset + 1)).toBe(0xFF);
         });
 
+
+        // The other half of the workaround - see MidiInterpreter.beginHardRestart. When it's called
+        // (ahead of a note on) is covered by adsrWorkaroundScheduling.test.ts, and what it does to a
+        // real chip's envelope by adsrWorkaroundRetrigger.test.ts.
+        describe('hard restart', () => {
+
+            const offset = channel * 7;
+
+            function controller(number: number, value: number) {
+                const event = new ControllerEvent(0, channel);
+                event.controller = number;
+                event.value = value;
+                return event;
+            }
+
+            function noteOn() {
+                const event = new NoteOnEvent(0, channel);
+                event.key = 60;
+                return event;
+            }
+
+            function noteOff() {
+                const event = new NoteOffEvent(0, channel);
+                event.key = 60;
+                return event;
+            }
+
+            // NB: With the saw waveform on, as SidChipAdapter starts every voice, a real envelope of
+            // 0xFF/0xFF, and the workaround on unless told otherwise
+            function createInterpreter(workaround: boolean = true) {
+                const sid = mockSID(new module.SID());
+                const interpreter = new MidiInterpreter(sid, undefined, 0x20);
+
+                setMaxAdsrValues(interpreter, channel);
+                interpreter.process(controller(AdsrWorkaroundGlobal, workaround ? 127 : 0));
+                interpreter.process(controller(AdsrWorkaroundChannel, workaround ? 127 : 0));
+                sid.writeLog.length = 0;
+
+                return { sid, interpreter };
+            }
+
+            const envelopeWrites = (sid: any) => sid.writeLog
+                .filter((w: any) => w.offset >= offset + 4 && w.offset <= offset + 6)
+                .map((w: any) => [w.offset - offset, w.value]);
+
+            test('takes the gate off, keeping the waveform, and zeroes attack/decay and sustain/release', () => {
+                const { sid, interpreter } = createInterpreter();
+
+                interpreter.process(noteOn());
+                interpreter.releaseAdsrHold(channel);
+                sid.writeLog.length = 0;
+
+                interpreter.beginHardRestart(channel);
+
+                expect(sid.writeLog).toEqual([
+                    { offset: offset + 4, value: 0x20 },
+                    { offset: offset + 5, value: 0x00 },
+                    { offset: offset + 6, value: 0x00 },
+                ]);
+                expect(interpreter.isHardRestartActive(channel)).toBe(true);
+            });
+
+            test('ends a hold that is still pending, whose release then writes nothing', () => {
+                const { sid, interpreter } = createInterpreter();
+
+                interpreter.process(noteOn());
+                interpreter.beginHardRestart(channel);
+
+                expect(interpreter.hasPendingAdsrRelease(channel)).toBe(false);
+
+                sid.writeLog.length = 0;
+                interpreter.releaseAdsrHold(channel);
+
+                expect(sid.writeLog).toEqual([]);
+            });
+
+            test('a note off during one writes nothing', () => {
+                const { sid, interpreter } = createInterpreter();
+
+                interpreter.process(noteOn());
+                interpreter.releaseAdsrHold(channel);
+                interpreter.beginHardRestart(channel);
+                sid.writeLog.length = 0;
+
+                interpreter.process(noteOff());
+
+                expect(sid.writeLog).toEqual([]);
+                expect(interpreter.isHardRestartActive(channel)).toBe(true);
+            });
+
+            test("a change to the envelope during one isn't written until the next note on's hold is released", () => {
+                const { sid, interpreter } = createInterpreter();
+
+                interpreter.beginHardRestart(channel);
+                sid.writeLog.length = 0;
+
+                interpreter.process(controller(Decay, 0));
+                interpreter.process(controller(Release, 0));
+
+                expect(sid.writeLog).toEqual([]);
+
+                interpreter.process(noteOn());
+                interpreter.releaseAdsrHold(channel);
+
+                expect(envelopeWrites(sid).slice(-2)).toEqual([[5, 0xF0], [6, 0xF0]]);
+            });
+
+            test('the next note on ends it, primed and gated as any other', () => {
+                const { sid, interpreter } = createInterpreter();
+
+                interpreter.beginHardRestart(channel);
+                sid.writeLog.length = 0;
+
+                interpreter.process(noteOn());
+
+                expect(envelopeWrites(sid)).toEqual([[4, 0x00], [5, 0x00], [6, 0xF0], [4, 0x21]]);
+                expect(interpreter.isHardRestartActive(channel)).toBe(false);
+                expect(interpreter.hasPendingAdsrRelease(channel)).toBe(true);
+            });
+
+            test("a note on arriving with the workaround since turned off puts the patch's real envelope back before raising the gate", () => {
+                const { sid, interpreter } = createInterpreter();
+
+                interpreter.beginHardRestart(channel);
+                interpreter.process(controller(AdsrWorkaroundChannel, 0));
+                sid.writeLog.length = 0;
+
+                interpreter.process(noteOn());
+
+                expect(envelopeWrites(sid)).toEqual([[5, 0xFF], [6, 0xFF], [4, 0x21]]);
+                expect(interpreter.isHardRestartActive(channel)).toBe(false);
+                expect(interpreter.hasPendingAdsrRelease(channel)).toBe(false);
+            });
+
+            test('envelope changes are written as they arrive again once it has ended', () => {
+                const { sid, interpreter } = createInterpreter();
+
+                interpreter.beginHardRestart(channel);
+                interpreter.process(noteOn());
+                interpreter.releaseAdsrHold(channel);
+                sid.writeLog.length = 0;
+
+                interpreter.process(controller(Decay, 0));
+
+                expect(sid.writeLog).toEqual([{ offset: offset + 5, value: 0xF0 }]);
+            });
+
+            test('a reset ends it, putting the default envelope in place of its values', () => {
+                const { sid, interpreter } = createInterpreter();
+
+                interpreter.beginHardRestart(channel);
+                interpreter.process(controller(ContinuousController.Reset, 127));
+
+                expect(interpreter.isHardRestartActive(channel)).toBe(false);
+
+                sid.writeLog.length = 0;
+                interpreter.process(controller(Decay, 127));
+
+                expect(sid.writeLog).toEqual([{ offset: offset + 5, value: 0x0F }]);
+            });
+
+        });
+
     });
 
 });

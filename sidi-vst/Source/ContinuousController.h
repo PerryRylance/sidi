@@ -31,12 +31,12 @@ namespace ContinuousController
 
     constexpr int Oscillator3Mute = 92;
 
-    // Engine-level "ADSR bug" workaround (see MidiInterpreter's ADSR priming/
-    // hold logic): AdsrWorkaroundGlobal arms the plugin-wide latency plumbing that
-    // gives held notes room to resolve before reaching the output, on any
-    // channel; AdsrWorkaroundChannel then opts a specific oscillator in/out of
-    // actually using the hold. Global must be armed for the per-channel switch
-    // to have any effect.
+    // Engine-level "ADSR bug" workaround (see MidiInterpreter's beginHardRestart
+    // and ADSR priming/hold logic): AdsrWorkaroundGlobal, on any channel, arms
+    // the plugin-wide delay (see AdsrWorkaroundEngine) that makes room to hard
+    // restart a voice ahead of a note; AdsrWorkaroundChannel then opts a
+    // specific oscillator in/out of actually being restarted, primed and held.
+    // Global must be armed for the per-channel switch to have any effect.
     constexpr int AdsrWorkaroundGlobal = 93;
     constexpr int AdsrWorkaroundChannel = 94;
 

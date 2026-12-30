@@ -61,15 +61,20 @@ Since [libresidfp](https://github.com/libsidplayfp/libresidfp) is a faithful rep
 
 Sidi provides CC's 93 and 94 as a workaround. Set CC 93 on (>= 64) to enable the mode globally. You can then toggle the workaround on and off per-oscillator using CC 94.
 
-When enabled (both globally and on a specific oscillator), this workaround will automatically perform a "hard restart":
+When enabled (both globally and on a specific oscillator), every note on that oscillator is handled in two steps:
 
-- At the end of the notes release
-- ~30ms before the next note on
+- **40ms before the note**, the oscillator is "hard restarted": its gate is turned off and its envelope set to the fastest rates there are. Whatever the previous note was doing - still held, decaying, or part way through a long release - it's silenced within those 40ms, and the envelope is left ready to respond at once.
+- **At the note**, the attack is immediate, whatever the attack you've set: the envelope goes straight to full, is held there for 30ms, and then carries on with your decay, sustain and release.
 
-Whichever comes first.
+A note that follows the previous one on the same oscillator by less than 40ms isn't restarted, since that would only cut the previous note off as it began.
 
-> ⚠️ Enabling the ADSR workaround globally causes a brief, one-off ~33ms silence in the plugin's output at the moment it engages. This isn't an ongoing latency and the plugin does not ask your DAW to offset for it.
-> ⚠️ Enabling the ADSR workaround on an oscillator will create an audible silence of ~30ms before the following note is triggered.
+> ⚠️ On an oscillator with the workaround on, the last 40ms before each note are silence (or on their way to it). A note that would otherwise ring into the next is cut off 40ms early.
+
+> ⚠️ **In the plugin, everything is played 40ms late while CC 93 is on** - every message, for every oscillator, whether or not that oscillator has the workaround on. The plugin can't see a note coming, so the only way it can act 40ms ahead of one is to hold it back; delaying everything alike keeps the oscillators in time with each other. The plugin does not report this to your DAW as latency. If it matters, compensate for it yourself, e.g. with a track delay of -40ms.
+>
+> Turning CC 93 off again plays whatever was still being held back all at once. Set it once, ahead of the music, rather than during it.
+
+sidi-web's `Processor` (and so `sidi render`, `renderMidiToPcm` and the worklet) has the whole MIDI file to hand, so it looks ahead instead: notes land exactly where they're written and nothing is delayed.
 
 ## Building
 

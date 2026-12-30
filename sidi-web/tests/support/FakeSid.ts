@@ -8,6 +8,11 @@ export default class FakeSid {
     writeLog: Array<{ offset: number, value: number }> = [];
     clockLog: number[] = [];
 
+    // NB: writeLog again, with how many samples had been clocked when each write arrived - ie. when, in
+    // the output, it takes effect. Kept apart from writeLog so that stays a plain list of offset/value.
+    timedWriteLog: Array<{ sample: number, offset: number, value: number }> = [];
+    private samplesClocked = 0;
+
     // NB: Fills buf with a monotonically increasing counter (unique across the whole test, not
     // just this call) instead of silence/zero, so tests could tell exactly which clock() call
     // produced which sample purely by its value, without needing any DSP - mirrors FakeSidChip.h.
@@ -16,6 +21,7 @@ export default class FakeSid {
     write(offset: number, value: number): void {
         this.registers.set(offset, value);
         this.writeLog.push({ offset, value });
+        this.timedWriteLog.push({ sample: this.samplesClocked, offset, value });
     }
 
     read(offset: number): number {
@@ -35,6 +41,7 @@ export default class FakeSid {
         const buffer = buf as Int16Array;
 
         this.clockLog.push(bufSize);
+        this.samplesClocked += bufSize;
 
         for (let i = 0; i < bufSize; i++)
             buffer[i] = this.nextSampleValue++;

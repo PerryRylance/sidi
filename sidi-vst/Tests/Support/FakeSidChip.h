@@ -20,13 +20,24 @@ public:
         uint8_t value;
     };
 
+    // NB: A write, with how many samples had been clocked when it arrived - ie.
+    // when, in the output, it takes effect.
+    struct TimedWrite
+    {
+        int sample;
+        int offset;
+        uint8_t value;
+    };
+
     std::array<uint8_t, 32> registers {};
     std::vector<Write> writeLog;
+    std::vector<TimedWrite> timedWriteLog;
 
     void write (int offset, uint8_t value) override
     {
         registers[(size_t) offset] = value;
         writeLog.push_back ({ offset, value });
+        timedWriteLog.push_back ({ samplesClocked, offset, value });
     }
 
     // NB: Fills buf with a monotonically increasing counter (unique across the
@@ -36,6 +47,7 @@ public:
     int clock (int16_t* buf, int numSamples) override
     {
         clockLog.push_back (numSamples);
+        samplesClocked += numSamples;
 
         for (int i = 0; i < numSamples; ++i)
             buf[i] = (int16_t) (nextSampleValue++);
@@ -45,4 +57,5 @@ public:
 
     std::vector<int> clockLog;
     int nextSampleValue = 0;
+    int samplesClocked = 0;
 };

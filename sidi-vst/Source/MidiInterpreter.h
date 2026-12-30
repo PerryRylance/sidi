@@ -60,6 +60,34 @@ public:
     // cleared by a note off).
     void releaseAdsrHold (int channel);
 
+    // NB: The other half of the workaround, and the half that actually deals
+    // with the ADSR bug. The envelope steps whenever a 15-bit rate counter
+    // reaches the period of the rate in force, and nothing ever resets that
+    // counter. A note on that switches from a slow rate (a long decay or
+    // release, so a long period) to a fast attack usually finds the counter
+    // already past the new period, so it has to run all the way round - 32768
+    // cycles, ~33ms - before the envelope moves at all. Nothing done at the
+    // note on can avoid that, including processNoteOn's priming, which is
+    // itself a switch to a fast rate.
+    //
+    // So the switch is made early instead, here: gate off, and attack/decay
+    // and sustain/release of zero - the fastest rates there are. However long
+    // the counter then takes to come round, by the time the note on is played
+    // (the block-processing layer calls this ~40ms ahead of it - see
+    // AdsrWorkaroundEngine) the envelope has run down to nothing and the
+    // counter is ticking over on the shortest period, where an attack takes
+    // hold at once. The cost is whatever was left of the previous note, which
+    // is cut off that much early.
+    //
+    // Until that note on, the envelope registers belong to the restart:
+    // changes to the patch's envelope are noted but not written (see
+    // processController), and a note off writes nothing. Mirrors sidi-web's
+    // MidiInterpreter.beginHardRestart.
+    void beginHardRestart (int channel);
+
+    // NB: True from beginHardRestart(channel) until that channel's next note on (or reset).
+    bool isHardRestartActive (int channel) const noexcept { return hardRestartActive[(size_t) channel].load (std::memory_order_relaxed); }
+
 private:
     void processNoteOn (const juce::MidiMessage& message);
     void processNoteOff (const juce::MidiMessage& message);
@@ -84,6 +112,7 @@ private:
     std::atomic<bool> adsrWorkaroundGlobalEnabled { false };
     std::array<std::atomic<bool>, 3> adsrWorkaroundChannelEnabled { false, false, false };
     std::array<std::atomic<bool>, 3> pendingAdsrRelease { false, false, false };
+    std::array<std::atomic<bool>, 3> hardRestartActive { false, false, false };
 
     std::array<std::atomic<uint8_t>, 3> rpnMsb { 127, 127, 127 };
     std::array<std::atomic<uint8_t>, 3> rpnLsb { 127, 127, 127 };

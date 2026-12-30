@@ -1,27 +1,62 @@
-import { File, SetTempoEvent, NoteOnEvent } from "@perry-rylance/midi";
+import { ControllerEvent, File, SetTempoEvent, NoteOnEvent } from "@perry-rylance/midi";
+import ContinuousController from "./ContinuousController";
 import { Pal } from "./ClockFrequencyHz";
 import MidiInterpreter from "./MidiInterpreter";
 import SidChipAdapter from "./SidChipAdapter";
 
+// NB: Where, in samples, each event of a track falls. Every delta is rounded to a whole number of samples,
+// but against a running ideal (unrounded) position, so the rounding can't accumulate into audible drift
+// over a long file. A class of its own because two things walk the track - Processor.process(), playing
+// it, and Processor.scanAhead(), looking for what's coming - and they have to agree to the sample.
+class Timeline
+{
+    bpm: number = 120;
+
+    private idealElapsedSeconds: number = 0;
+    private roundedElapsedSamples: number = 0;
+
+    constructor(private ticksPerQuarterNote: number, private sampleRate: number) {}
+
+    /** Moves on by `delta` ticks at the current tempo. Returns how many samples that came to. */
+    advance(delta: number): number
+    {
+        const totalBeats = delta / this.ticksPerQuarterNote;
+        const secondsPerBeat = 60 / this.bpm;
+
+        this.idealElapsedSeconds += totalBeats * secondsPerBeat;
+
+        const newRoundedElapsedSamples = Math.round(this.idealElapsedSeconds * this.sampleRate);
+        const samples = newRoundedElapsedSamples - this.roundedElapsedSamples;
+
+        this.roundedElapsedSamples = newRoundedElapsedSamples;
+
+        return samples;
+    }
+}
+
 export default class Processor
 {
-    // NB: Matches sidi-vst's AdsrWorkaroundEngine::holdDurationMs and the MIDIbox SID manual's
-    // documented ADSR-bug workaround duration. Unlike the VST, there's no host audio callback or
-    // plugin-delay-compensation concept here to give the hold "room" to resolve ahead of time - see
-    // clockRespectingPendingReleases, which just splits whatever clocking span it's given so the
-    // release always lands on its exact sample, however far in advance or arrears it's discovered.
+    // NB: How long a note on's priming values are held before the patch's real envelope replaces
+    // them (see MidiInterpreter.processNoteOn and releaseAdsrHold). Matches sidi-vst's
+    // AdsrWorkaroundEngine::holdDurationMs and the MIDIbox SID manual's documented ADSR-bug
+    // workaround duration. See clockRespectingPendingReleases, which splits whatever clocking span
+    // it's given so the release always lands on its exact sample.
     private static readonly holdDurationMs = 30;
 
-    private bpm: number = 120;
+    // NB: How far ahead of a note on its voice is hard restarted - see MidiInterpreter.beginHardRestart
+    // for what that is and why. The envelope's rate counter can take 33.3ms (32768 cycles at the PAL
+    // clock) to come round to the restart's fast release, which then takes up to another 6ms to run
+    // the envelope down to nothing. Matches sidi-vst's AdsrWorkaroundEngine::hardRestartMs, which
+    // has to delay everything it plays by this long to get the same head start. Here the whole file
+    // is to hand, so it's a matter of looking ahead (see scanAhead) and nothing is delayed.
+    private static readonly hardRestartMs = 40;
+
     private buffer: Int16Array = new Int16Array();
     private interpreter: MidiInterpreter;
     private nextEventIndex: number = 0;
     private accumulatedDeltaSamples: number = 0;
 
-    // NB: Running ideal (unrounded) position, so independently Math.round()-ing every event's delta
-    // can't accumulate bias into audible drift over a long file - see getNumSamplesFromDelta.
-    private idealElapsedSeconds: number = 0;
-    private roundedElapsedSamples: number = 0;
+    private readonly timeline: Timeline;
     private currentEventTotalSamples: number | null = null;
 
     // NB: ADSR-workaround hold scheduling - see clockRespectingPendingReleases. totalSamplesClocked
@@ -30,6 +65,20 @@ export default class Processor
     private readonly holdSamples: number;
     private releaseAtSample: Array<number | null> = [null, null, null];
     private totalSamplesClocked: number = 0;
+
+    // NB: Hard restart scheduling - see scanAhead, which fills pendingRestarts (in sample order) by
+    // walking the track ahead of playback, with a timeline of its own and its own idea of whether the
+    // workaround is on (playback's, in the interpreter, is that many events behind). scanSample is
+    // where the last event scanned falls; scanLastNoteOnSample is the same for each voice's last note on.
+    private readonly restartSamples: number;
+    private pendingRestarts: Array<{ sample: number, channel: number }> = [];
+    private readonly scanTimeline: Timeline;
+    private scanIndex: number = 0;
+    private scanSample: number = 0;
+    private scanGlobalEnabled: boolean = false;
+    private scanChannelEnabled: boolean[] = [false, false, false];
+    private scanLastNoteOnSample: Array<number | null> = [null, null, null];
+    private looping: boolean = false;
 
     constructor(
         // NB: Insists on SidChipAdapter, not the plain SID interface it also satisfies - so its
@@ -54,6 +103,10 @@ export default class Processor
         );
 
         this.holdSamples = Math.round(Processor.holdDurationMs / 1000 * this.sampleRate);
+        this.restartSamples = Math.round(Processor.hardRestartMs / 1000 * this.sampleRate);
+
+        this.timeline = new Timeline(this.midi.resolution.ticksPerQuarterNote, this.sampleRate);
+        this.scanTimeline = new Timeline(this.midi.resolution.ticksPerQuarterNote, this.sampleRate);
     }
 
     // NB: Lets callers (eg. tests, or UI wanting to display live ADSR-workaround state) inspect the
@@ -65,24 +118,73 @@ export default class Processor
 
     // NB: Called potentially many times for the same event (see the split-buffer branch in
     // process(), which revisits the current event across calls without advancing nextEventIndex) -
-    // memoized per-event via currentEventTotalSamples so the cumulative correction below only
-    // applies once per event, not once per call.
+    // memoized per-event via currentEventTotalSamples so the timeline only moves on once per event,
+    // not once per call.
     private getNumSamplesFromDelta(delta: number): number
     {
-        if (this.currentEventTotalSamples !== null)
-            return this.currentEventTotalSamples;
-
-        const totalBeats = delta / this.midi.resolution.ticksPerQuarterNote;
-        const secondsPerBeat = 60 / this.bpm;
-        const deltaInSeconds = totalBeats * secondsPerBeat;
-
-        this.idealElapsedSeconds += deltaInSeconds;
-
-        const newRoundedElapsedSamples = Math.round(this.idealElapsedSeconds * this.sampleRate);
-        this.currentEventTotalSamples = newRoundedElapsedSamples - this.roundedElapsedSamples;
-        this.roundedElapsedSamples = newRoundedElapsedSamples;
+        if (this.currentEventTotalSamples === null)
+            this.currentEventTotalSamples = this.timeline.advance(delta);
 
         return this.currentEventTotalSamples;
+    }
+
+    // NB: Walks the track ahead of playback, as far as the first event beyond untilSample, scheduling
+    // a hard restart (see MidiInterpreter.beginHardRestart) restartSamples ahead of every note on
+    // that'll be played with the workaround on. Called before anything is clocked, with untilSample
+    // restartSamples beyond the end of what's about to be - so a restart is always scheduled before
+    // the clock reaches it.
+    //
+    // A note on gets no restart if its voice's previous note on is less than restartSamples before
+    // it: the restart would land on or before that note, cutting it off as (or before) it started,
+    // to no purpose. It goes ahead as it would have without one, primed and held. Nor is there one
+    // to be had before the start of the file - a note in its first restartSamples gets what room
+    // there is.
+    private scanAhead(untilSample: number): void
+    {
+        const events = this.midi.tracks[0].events;
+        let eventsSinceLastAdvance = 0;
+
+        while (this.scanSample <= untilSample)
+        {
+            if (this.scanIndex >= events.length)
+            {
+                // NB: The guard is against a looping track with no length, which never gets anywhere
+                if (!this.looping || eventsSinceLastAdvance >= events.length)
+                    break;
+
+                this.scanIndex = 0;
+            }
+
+            const event = events[this.scanIndex++];
+            const samples = this.scanTimeline.advance(event.delta);
+
+            this.scanSample += samples;
+            eventsSinceLastAdvance = samples > 0 ? 0 : eventsSinceLastAdvance + 1;
+
+            if (event instanceof SetTempoEvent)
+                this.scanTimeline.bpm = event.bpm;
+            else if (event instanceof ControllerEvent)
+            {
+                // NB: As MidiInterpreter.processController has them - global on any channel
+                if (Number(event.controller) === ContinuousController.AdsrWorkaroundGlobal)
+                    this.scanGlobalEnabled = event.value >= 64;
+                else if (Number(event.controller) === ContinuousController.AdsrWorkaroundChannel && event.channel <= 2)
+                    this.scanChannelEnabled[event.channel] = event.value >= 64;
+            }
+            else if (event instanceof NoteOnEvent && event.channel <= 2)
+            {
+                const restartAt = Math.max(this.scanSample - this.restartSamples, 0);
+                const lastNoteOn = this.scanLastNoteOnSample[event.channel];
+
+                if (this.scanGlobalEnabled
+                    && this.scanChannelEnabled[event.channel]
+                    && restartAt < this.scanSample
+                    && (lastNoteOn === null || lastNoteOn < restartAt))
+                    this.pendingRestarts.push({ sample: restartAt, channel: event.channel });
+
+                this.scanLastNoteOnSample[event.channel] = this.scanSample;
+            }
+        }
     }
 
     private clockAndWrite(buffer: Int16Array, outputStart: number, numSamples: number): void
@@ -95,20 +197,43 @@ export default class Processor
         this.totalSamplesClocked += numSamples;
     }
 
-    // NB: Clocks exactly numSamples into buffer starting at outputStart, but never crosses a
-    // pending ADSR-workaround hold-release's scheduled sample (see releaseAtSample, armed by
-    // process() below) in a single clockAndWrite() call - splits into as many sub-chunks as needed
-    // so each release fires at the exact sample it was armed for, then keeps clocking until the
-    // full numSamples requested has been produced. Mirrors sidi-vst's AdsrWorkaroundEngine
-    // runEventLoop's mid-range release splicing, but simpler: since events here are already
-    // processed one at a time (not pre-sorted into a batch), a release armed moments ago is picked
-    // up on the very next chunk without needing to retroactively splice anything.
+    // NB: Clocks exactly numSamples into buffer starting at outputStart, but never crosses the
+    // scheduled sample of a pending ADSR-workaround hold-release (see releaseAtSample, armed by
+    // process() below) or hard restart (see pendingRestarts, filled by scanAhead) in a single
+    // clockAndWrite() call - splits into as many sub-chunks as needed so each fires at the exact
+    // sample it was scheduled for, then keeps clocking until the full numSamples requested has been
+    // produced. Mirrors sidi-vst's AdsrWorkaroundEngine runEventLoop's mid-range splicing, but
+    // simpler: since events here are already processed one at a time (not pre-sorted into a batch),
+    // a release armed moments ago is picked up on the very next chunk without needing to
+    // retroactively splice anything.
+    //
+    // NB: Both fire before any event that falls on the same sample is processed. For a hard restart
+    // that's what lets it get in ahead of the previous note's note off, when that comes later.
     private clockRespectingPendingReleases(buffer: Int16Array, outputStart: number, numSamples: number): void
     {
         let clocked = 0;
 
-        while (clocked < numSamples)
+        this.scanAhead(this.totalSamplesClocked + numSamples + this.restartSamples);
+
+        while (true)
         {
+            // NB: Whatever is due now, before clocking any further - a hold's release first, so that
+            // a hard restart due on the same sample has the last word on the envelope registers
+            for (let channel = 0; channel < 3; channel++)
+            {
+                if (this.releaseAtSample[channel] === this.totalSamplesClocked)
+                {
+                    this.interpreter.releaseAdsrHold(channel);
+                    this.releaseAtSample[channel] = null;
+                }
+            }
+
+            while (this.pendingRestarts.length && this.pendingRestarts[0].sample <= this.totalSamplesClocked)
+                this.interpreter.beginHardRestart(this.pendingRestarts.shift()!.channel);
+
+            if (clocked >= numSamples)
+                break;
+
             let chunk = numSamples - clocked;
 
             for (let channel = 0; channel < 3; channel++)
@@ -118,23 +243,16 @@ export default class Processor
                     continue;
 
                 const samplesUntilRelease = releaseAt - this.totalSamplesClocked;
-                if (samplesUntilRelease < chunk)
-                    chunk = Math.max(0, samplesUntilRelease);
+                if (samplesUntilRelease > 0 && samplesUntilRelease < chunk)
+                    chunk = samplesUntilRelease;
             }
 
-            if (chunk > 0)
-                this.clockAndWrite(buffer, outputStart + clocked, chunk);
+            if (this.pendingRestarts.length)
+                chunk = Math.min(chunk, this.pendingRestarts[0].sample - this.totalSamplesClocked);
+
+            this.clockAndWrite(buffer, outputStart + clocked, chunk);
 
             clocked += chunk;
-
-            for (let channel = 0; channel < 3; channel++)
-            {
-                if (this.releaseAtSample[channel] === this.totalSamplesClocked)
-                {
-                    this.interpreter.releaseAdsrHold(channel);
-                    this.releaseAtSample[channel] = null;
-                }
-            }
         }
     }
 
@@ -145,6 +263,9 @@ export default class Processor
 
         if(size > this.buffer.length)
             this.buffer = new Int16Array(size);
+
+        // NB: Whether the track comes round again decides what scanAhead finds beyond its end
+        this.looping = loop;
 
         const track = this.midi.tracks[0];
 
@@ -191,7 +312,7 @@ export default class Processor
             }
 
             if (event instanceof SetTempoEvent)
-                this.bpm = event.bpm;
+                this.timeline.bpm = event.bpm;
             else
             {
                 this.interpreter.process(event);

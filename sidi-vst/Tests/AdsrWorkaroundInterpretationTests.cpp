@@ -33,6 +33,15 @@ public:
             testNoteOnDoesNotPrimeAdsrWhenWorkaroundInactive (channel);
             testReleaseAdsrHoldRestoresRealAdsrValues (channel);
             testNoteOffDuringPendingHoldRestoresRealAdsrValues (channel);
+
+            testHardRestartTakesGateOffAndZeroesEnvelope (channel);
+            testHardRestartEndsPendingHold (channel);
+            testNoteOffDuringHardRestartWritesNothing (channel);
+            testEnvelopeChangeDuringHardRestartIsHeldBack (channel);
+            testNoteOnEndsHardRestart (channel);
+            testNoteOnWithWorkaroundSinceTurnedOffRestoresRealEnvelope (channel);
+            testEnvelopeChangesAreWrittenAgainOnceHardRestartHasEnded (channel);
+            testResetEndsHardRestart (channel);
         }
     }
 
@@ -350,6 +359,189 @@ private:
         const int adsrOffset = channel * 7 + 5;
         expectEquals ((int) sid.registers[(size_t) adsrOffset], 0xFF);
         expectEquals ((int) sid.registers[(size_t) adsrOffset + 1], 0xFF);
+    }
+
+    // The other half of the workaround - see MidiInterpreter::beginHardRestart.
+    // When it's called (ahead of a note on) is covered by
+    // AdsrWorkaroundEngineTests.cpp, and what it does to a real chip's
+    // envelope by AdsrWorkaroundRetriggerTests.cpp.
+
+    // NB: With the saw waveform on, as SidChipAdapter starts every voice, a
+    // real envelope of 0xFF/0xFF, and the workaround on unless told otherwise
+    struct HardRestartFixture
+    {
+        FakeSidChip sid;
+        MidiInterpreter interpreter { sid, 0x20 };
+        int channel;
+
+        explicit HardRestartFixture (int channelToUse, bool workaround = true) : channel (channelToUse)
+        {
+            for (int controller : { ContinuousController::Attack, ContinuousController::Decay, ContinuousController::Sustain, ContinuousController::Release })
+                control (controller, 127);
+
+            control (ContinuousController::AdsrWorkaroundGlobal, workaround ? 127 : 0);
+            control (ContinuousController::AdsrWorkaroundChannel, workaround ? 127 : 0);
+            sid.writeLog.clear();
+        }
+
+        void control (int controller, int value) { interpreter.process (juce::MidiMessage::controllerEvent (channel + 1, controller, value)); }
+        void noteOn() { interpreter.process (juce::MidiMessage::noteOn (channel + 1, 60, (juce::uint8) 127)); }
+        void noteOff() { interpreter.process (juce::MidiMessage::noteOff (channel + 1, 60)); }
+
+        // NB: Every write since the log was last cleared, as "register=value"
+        // joined with spaces, the register relative to this voice's first
+        juce::String writes() const
+        {
+            juce::StringArray all;
+
+            for (const auto& write : sid.writeLog)
+                all.add (juce::String (write.offset - channel * 7) + "=" + juce::String::toHexString (write.value));
+
+            return all.joinIntoString (" ");
+        }
+    };
+
+    void testHardRestartTakesGateOffAndZeroesEnvelope (int channel)
+    {
+        beginTest ("beginHardRestart takes the gate off, keeping the waveform, and zeroes attack/decay and sustain/release, channel "
+                   + juce::String (channel));
+
+        HardRestartFixture fixture (channel);
+
+        fixture.noteOn();
+        fixture.interpreter.releaseAdsrHold (channel);
+        fixture.sid.writeLog.clear();
+
+        fixture.interpreter.beginHardRestart (channel);
+
+        expectEquals (fixture.writes(), juce::String ("4=20 5=0 6=0"));
+        expect (fixture.interpreter.isHardRestartActive (channel));
+    }
+
+    void testHardRestartEndsPendingHold (int channel)
+    {
+        beginTest ("beginHardRestart ends a hold that is still pending, whose release then writes nothing, channel " + juce::String (channel));
+
+        HardRestartFixture fixture (channel);
+
+        fixture.noteOn();
+        fixture.interpreter.beginHardRestart (channel);
+
+        expect (! fixture.interpreter.hasPendingAdsrRelease (channel));
+
+        fixture.sid.writeLog.clear();
+        fixture.interpreter.releaseAdsrHold (channel);
+
+        expectEquals (fixture.writes(), juce::String());
+    }
+
+    void testNoteOffDuringHardRestartWritesNothing (int channel)
+    {
+        beginTest ("a note off during a hard restart writes nothing, channel " + juce::String (channel));
+
+        HardRestartFixture fixture (channel);
+
+        fixture.noteOn();
+        fixture.interpreter.releaseAdsrHold (channel);
+        fixture.interpreter.beginHardRestart (channel);
+        fixture.sid.writeLog.clear();
+
+        fixture.noteOff();
+
+        expectEquals (fixture.writes(), juce::String());
+        expect (fixture.interpreter.isHardRestartActive (channel));
+        expectEquals (fixture.interpreter.getLastPressedKey (channel), -1);
+    }
+
+    void testEnvelopeChangeDuringHardRestartIsHeldBack (int channel)
+    {
+        beginTest ("a change to the envelope during a hard restart isn't written until the next note on's hold is released, channel "
+                   + juce::String (channel));
+
+        HardRestartFixture fixture (channel);
+
+        fixture.interpreter.beginHardRestart (channel);
+        fixture.sid.writeLog.clear();
+
+        fixture.control (ContinuousController::Decay, 0);
+        fixture.control (ContinuousController::Release, 0);
+
+        expectEquals (fixture.writes(), juce::String());
+
+        fixture.noteOn();
+        fixture.sid.writeLog.clear();
+        fixture.interpreter.releaseAdsrHold (channel);
+
+        expectEquals (fixture.writes(), juce::String ("5=f0 6=f0"));
+    }
+
+    void testNoteOnEndsHardRestart (int channel)
+    {
+        beginTest ("the next note on ends a hard restart, primed and gated as any other, channel " + juce::String (channel));
+
+        HardRestartFixture fixture (channel);
+
+        fixture.interpreter.beginHardRestart (channel);
+        fixture.sid.writeLog.clear();
+
+        fixture.noteOn();
+
+        // NB: 0 and 1 are the frequency registers
+        expect (fixture.writes().endsWith ("4=0 5=0 6=f0 4=21"));
+        expect (! fixture.interpreter.isHardRestartActive (channel));
+        expect (fixture.interpreter.hasPendingAdsrRelease (channel));
+    }
+
+    void testNoteOnWithWorkaroundSinceTurnedOffRestoresRealEnvelope (int channel)
+    {
+        beginTest ("a note on arriving with the workaround since turned off puts the patch's real envelope back before raising the gate, channel "
+                   + juce::String (channel));
+
+        HardRestartFixture fixture (channel);
+
+        fixture.interpreter.beginHardRestart (channel);
+        fixture.control (ContinuousController::AdsrWorkaroundChannel, 0);
+        fixture.sid.writeLog.clear();
+
+        fixture.noteOn();
+
+        expect (fixture.writes().endsWith (" 5=ff 6=ff 4=21"));
+        expect (! fixture.writes().contains ("4=20"));
+        expect (! fixture.interpreter.isHardRestartActive (channel));
+        expect (! fixture.interpreter.hasPendingAdsrRelease (channel));
+    }
+
+    void testEnvelopeChangesAreWrittenAgainOnceHardRestartHasEnded (int channel)
+    {
+        beginTest ("envelope changes are written as they arrive again once a hard restart has ended, channel " + juce::String (channel));
+
+        HardRestartFixture fixture (channel);
+
+        fixture.interpreter.beginHardRestart (channel);
+        fixture.noteOn();
+        fixture.interpreter.releaseAdsrHold (channel);
+        fixture.sid.writeLog.clear();
+
+        fixture.control (ContinuousController::Decay, 0);
+
+        expectEquals (fixture.writes(), juce::String ("5=f0"));
+    }
+
+    void testResetEndsHardRestart (int channel)
+    {
+        beginTest ("a reset ends a hard restart, putting the default envelope in place of its values, channel " + juce::String (channel));
+
+        HardRestartFixture fixture (channel);
+
+        fixture.interpreter.beginHardRestart (channel);
+        fixture.control (ContinuousController::Reset, 127);
+
+        expect (! fixture.interpreter.isHardRestartActive (channel));
+
+        fixture.sid.writeLog.clear();
+        fixture.control (ContinuousController::Decay, 127);
+
+        expectEquals (fixture.writes(), juce::String ("5=f"));
     }
 };
 
