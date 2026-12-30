@@ -58,6 +58,13 @@ const DEPENDENCIES_FD = 3;
 // NB: src/ and dist/ sit at the same depth, so this finds the bin from either
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "sidi.mjs");
 
+// NB: An error whose message is the whole story - the command line was wrong, or a render process failed having
+// already said why - so the command line reports it without a stack trace, which would only point back in here.
+class CliError extends Error
+{
+    override name = "CliError";
+}
+
 const USAGE = `Usage: sidi render <file> [options]
 
 Renders a .mid file, or a script (.ts, .js, .mjs...) whose default export is a File
@@ -341,7 +348,7 @@ function renderInChildProcess(command: string[], args: string[], inheritExecArgv
             if (code === 0)
                 resolve();
             else
-                reject(new Error(`Render exited with code ${code}`));
+                reject(new CliError(`Render exited with code ${code}`));
         });
     });
 }
@@ -574,7 +581,7 @@ export async function runCli(args: string[], rerun: string[] = [process.argv[1]]
     const input = positionals[0];
 
     if (!input || args[0] !== input)
-        throw new Error(`Please supply a .mid or script file as the first argument\n\n${USAGE}`);
+        throw new CliError(`Please supply a .mid or script file as the first argument\n\n${USAGE}`);
 
     const options: RenderFileOptions = {};
 
@@ -589,7 +596,7 @@ export async function runCli(args: string[], rerun: string[] = [process.argv[1]]
         options.sampleRate = Number(values["sample-rate"]);
 
         if (!Number.isInteger(options.sampleRate) || options.sampleRate <= 0)
-            throw new Error(`--sample-rate must be a positive whole number, got "${values["sample-rate"]}"`);
+            throw new CliError(`--sample-rate must be a positive whole number, got "${values["sample-rate"]}"`);
     }
 
     const isChild = process.env[CHILD_ENV] === "1";

@@ -86,7 +86,9 @@ async function render(args)
     }
     catch(error)
     {
-        fail(`sidi render: ${error instanceof Error ? error.message : error}`);
+        // NB: The stack (which leads with the message), so a failure inside a script can be traced to its line.
+        // Not for a CliError (see src/render.ts), whose message is all there is to say.
+        fail(`sidi render: ${error instanceof Error ? (error.name === "CliError" ? error.message : error.stack ?? error.message) : error}`);
     }
 }
 

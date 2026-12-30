@@ -4,6 +4,6 @@
 import { runCli } from "../src/render";
 
 runCli(process.argv.slice(2)).catch((error) => {
-    console.error(error instanceof Error ? error.message : error);
+    console.error(error instanceof Error ? (error.name === "CliError" ? error.message : error.stack ?? error.message) : error);
     process.exit(1);
 });
