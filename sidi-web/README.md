@@ -8,7 +8,7 @@ SIDI plays MIDI through an emulated SID chip, inside an [AudioWorklet](https://d
 npm install @perry-rylance/sidi
 ```
 
-The worklet and helper run in the browser. If you use the library entry (`Processor` and friends) from Node, it supports the LTS lines: Node 22 (22.11 or later), 24 and 26.
+The worklet and helper run in the browser. If you use the library entry (`Processor` and friends) from Node, it supports the LTS lines: Node 22 (22.15 or later), 24 and 26.
 
 ```ts
 import { createSidiNode } from "@perry-rylance/sidi/helper";
@@ -151,12 +151,14 @@ npx sidi render song.ts --watch
 
 | Option | |
 | --- | --- |
-| `--watch` | Re-render whenever the file changes. |
+| `--watch` | Re-render whenever the file changes - or, for a script, anything it imports (outside `node_modules`). |
 | `--out-dir <dir>` | Directory to write to. Defaults to `./rendered`; the file is named after the input. |
 | `--output <file>` | Exact path of the WAV, instead of `<out-dir>/<name>.wav`. |
 | `--sample-rate <hz>` | Defaults to 44100. |
 
 The file must be the first argument after `render`. Any option not listed is left for your script, which can read it from `process.argv`, e.g. `npx sidi render snare.ts --patch toosh --watch`.
+
+`--watch` follows what your script imports (`import`, `import()` and `require`), however deep. Files it loads any other way - read with `fs`, say, or fetched - aren't watched, so changing one won't re-render until you save the script (or something it imports) again.
 
 To render TypeScript, install [tsx](https://www.npmjs.com/package/tsx) in your project (`npm install --save-dev tsx`) - `sidi render` finds and uses it by itself. JavaScript and `.mid` files need nothing extra.
 
@@ -177,7 +179,7 @@ watcher.close();
 | Export | |
 | --- | --- |
 | `renderFile(input, options?)` | Renders a `.mid` or script to a WAV, in this process. Options: `outDir`, `output`, `sampleRate`. |
-| `watchFile(input, options?)` | Renders now and on every change, each time in a fresh process (so edits are always picked up, and tsx is used for TypeScript). Also takes `args` for your script, and `onRender`. |
+| `watchFile(input, options?)` | Renders now and on every change to the file or the files it imports (as `--watch` does), each time in a fresh process (so edits are always picked up, and tsx is used for TypeScript). Also takes `args` for your script, and `onRender`. |
 | `renderMidiToWavFile(midi, outputPath, options?)` | Renders a `File` you already have. |
 | `loadMidiFile(filename)` | Loads a `.mid`, or a script's default export, as a `File`. |
 

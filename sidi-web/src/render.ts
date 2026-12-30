@@ -5,8 +5,9 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
+import nodeModule, { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -50,6 +51,10 @@ const WAV_HEADER_BYTES = 44;
 const TYPESCRIPT_EXTENSIONS = [".ts", ".mts", ".cts", ".tsx"];
 // NB: Marks a process as a render spawned by this module - it must render once, in-process, and exit.
 const CHILD_ENV = "SIDI_RENDER_CHILD";
+// NB: Set on a render spawned by a watcher, to the file descriptor of a pipe back to that watcher, on which the
+// render should list the modules it loaded
+const DEPENDENCIES_ENV = "SIDI_RENDER_DEPENDENCIES";
+const DEPENDENCIES_FD = 3;
 // NB: src/ and dist/ sit at the same depth, so this finds the bin from either
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "sidi.mjs");
 
@@ -59,7 +64,7 @@ Renders a .mid file, or a script (.ts, .js, .mjs...) whose default export is a F
 from @perry-rylance/midi, to a WAV. TypeScript needs tsx installed in your project.
 
 Options:
-  --watch               Re-render whenever the file changes
+  --watch               Re-render whenever the file, or anything it imports, changes
   --out-dir <dir>       Directory to write to (default: ./rendered)
   --output <file>       Exact path of the WAV, instead of <out-dir>/<name>.wav
   --sample-rate <hz>    Sample rate (default: 44100)
@@ -76,7 +81,7 @@ export async function loadMidiFile(filename: string): Promise<File>
     if (!fs.existsSync(absolutePath))
         throw new Error(`File not found: ${absolutePath}`);
 
-    if (path.extname(absolutePath).toLowerCase() === ".mid")
+    if (isMidi(absolutePath))
     {
         const buffer = fs.readFileSync(absolutePath);
         return File.fromArrayBuffer(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength));
@@ -186,6 +191,11 @@ export async function renderFile(input: string, options: RenderFileOptions = {})
     return outputPath;
 }
 
+function isMidi(filename: string): boolean
+{
+    return path.extname(filename).toLowerCase() === ".mid";
+}
+
 function isTypeScript(filename: string): boolean
 {
     return TYPESCRIPT_EXTENSIONS.includes(path.extname(filename).toLowerCase());
@@ -226,6 +236,63 @@ function getLoaderArgs(input: string, tsxActive: boolean = isTsxActive()): strin
     return tsx ? ["--import", tsx] : [];
 }
 
+// NB: How a watcher learns what else to watch. Rather than guess at the input's imports by parsing it (which
+// would mean reimplementing resolution - extensions, tsconfig paths, package exports - for whatever loader is
+// in play), the render process notes every module that actually gets resolved, by whichever loader resolved
+// it (Node, tsx...), and lists them on its way out, down a pipe the watcher opened for the purpose (so nothing
+// is left on disk, whichever end dies first). Written synchronously on exit so that the list survives a render
+// that fails part way through loading, eg. on a syntax error in an import - that's the very file the watcher
+// needs to know about, to try again once it's fixed.
+//
+// NB: module.registerHooks arrived in Node 22.15, which is why that's the oldest Node supported.
+function reportDependencies(fd: number): void
+{
+    const urls = new Set<string>();
+
+    nodeModule.registerHooks({
+        resolve(specifier, context, nextResolve)
+        {
+            const resolved = nextResolve(specifier, context);
+
+            if (resolved.url.startsWith("file:"))
+                urls.add(resolved.url);
+
+            return resolved;
+        },
+    });
+
+    process.on("exit", () =>
+    {
+        // NB: Installed packages aren't edited between renders, and there can be thousands of files in them
+        const files = [...new Set([...urls].map((url) => fileURLToPath(url)))]
+            .filter((file) => !file.split(path.sep).includes("node_modules"));
+
+        try
+        {
+            fs.writeFileSync(fd, JSON.stringify(files));
+        }
+        catch
+        {
+            // NB: eg. the watcher has gone. If not, it carries on with the files it already knows about.
+        }
+    });
+}
+
+function parseDependencies(report: string): string[]
+{
+    try
+    {
+        const files: unknown = JSON.parse(report);
+
+        return Array.isArray(files) ? files.filter((file) => typeof file === "string") : [];
+    }
+    catch
+    {
+        // NB: Never written - the render couldn't track its imports, or died before it could say
+        return [];
+    }
+}
+
 // NB: Renders run in a fresh child process, one per render, rather than re-importing the input in this one.
 // Node's ESM loader (and tsx's, which ignores cache-busting query strings) caches modules for the lifetime of
 // the process, so an in-process re-import would keep returning the stale, first-loaded version of the input. A
@@ -238,7 +305,10 @@ function getLoaderArgs(input: string, tsxActive: boolean = isTsxActive()): strin
 // script this process is running (they're what got it running - under `tsx scripts/render.ts` they are tsx),
 // and wrong for anything else: flags such as `-e <code>` or `--input-type` would have the child run the
 // caller's program again instead of `command`, each copy spawning the next.
-function renderInChildProcess(command: string[], args: string[], inheritExecArgv: boolean): Promise<void>
+//
+// NB: `onDependencies`, if given, is called once the render has finished - whether or not it worked - with the
+// files it loaded (see reportDependencies).
+function renderInChildProcess(command: string[], args: string[], inheritExecArgv: boolean, onDependencies?: (files: string[]) => void): Promise<void>
 {
     // NB: A render never needs to spawn another. Refusing outright means a mistake here can't become a fork bomb.
     if (process.env[CHILD_ENV] === "1")
@@ -251,13 +321,23 @@ function renderInChildProcess(command: string[], args: string[], inheritExecArgv
     return new Promise((resolve, reject) =>
     {
         const child = spawn(process.execPath, [...nodeArgs, ...command, ...args], {
-            stdio: "inherit",
-            env: { ...process.env, [CHILD_ENV]: "1" },
+            stdio: ["inherit", "inherit", "inherit", ...(onDependencies ? ["pipe" as const] : [])],
+            env: { ...process.env, [CHILD_ENV]: "1", ...(onDependencies ? { [DEPENDENCIES_ENV]: String(DEPENDENCIES_FD) } : {}) },
         });
 
+        let report = "";
+
+        const pipe = child.stdio[DEPENDENCIES_FD];
+
+        if (pipe instanceof Readable)
+            pipe.setEncoding("utf8").on("data", (chunk: string) => report += chunk);
+
         child.on("error", reject);
-        child.on("exit", (code) =>
+        // NB: "close" rather than "exit", which can arrive before the last of the report has been read
+        child.on("close", (code) =>
         {
+            onDependencies?.(parseDependencies(report));
+
             if (code === 0)
                 resolve();
             else
@@ -266,12 +346,28 @@ function renderInChildProcess(command: string[], args: string[], inheritExecArgv
     });
 }
 
-function watchAndRender(input: string, render: () => Promise<void>, onRender: (error?: Error) => void): Watcher
+function modifiedSince(file: string, time: number): boolean
 {
-    const absolutePath = path.resolve(input);
-    const dir = path.dirname(absolutePath);
-    const base = path.basename(absolutePath);
+    try
+    {
+        return fs.statSync(file).mtimeMs > time;
+    }
+    catch
+    {
+        // NB: Deleted. Its directory is watched, so it'll be noticed if it comes back.
+        return false;
+    }
+}
 
+type TrackedRender = (onDependencies: (files: string[]) => void) => Promise<void>;
+
+function watchAndRender(input: string, render: TrackedRender, onRender: (error?: Error) => void): Watcher
+{
+    const entry = path.resolve(input);
+    const watchers = new Map<string, fs.FSWatcher>();
+
+    // NB: The input, plus whatever the last render said it loaded
+    let watched = new Set([entry]);
     let pending = false;
     let rerenderQueued = false;
     let closed = false;
@@ -291,14 +387,42 @@ function watchAndRender(input: string, render: () => Promise<void>, onRender: (e
         pending = true;
         rerenderQueued = false;
 
+        // NB: Whatever change is waiting out its debounce has already happened, so this render covers it.
+        // Letting the timer run on would render the same change twice.
+        if (debounceTimer)
+        {
+            clearTimeout(debounceTimer);
+            debounceTimer = null;
+        }
+
+        const startedAt = Date.now();
+        let dependencies: string[] = [];
+        let error: Error | undefined;
+
         try
         {
-            await render();
-            onRender();
+            await render((files) => dependencies = files);
         }
-        catch (error)
+        catch (thrown)
         {
-            onRender(error instanceof Error ? error : new Error(String(error)));
+            error = thrown instanceof Error ? thrown : new Error(String(thrown));
+        }
+
+        // NB: A render that worked loaded everything it depends on, so its list replaces the last one (dropping
+        // imports that have since been removed). One that failed may have stopped part way through loading, so
+        // its list can only add to what's watched - else fixing a file it never reached wouldn't re-render.
+        watched = new Set([entry, ...dependencies, ...(error ? watched : [])]);
+        watch();
+
+        // NB: Which files matter is only known once a render has finished, so a change made to one of them
+        // while that render was running went unnoticed (nothing was watching it yet, or its event was for a
+        // file not then of interest) - and the render may have loaded it either side of the change.
+        if (!closed && [...watched].some((file) => modifiedSince(file, startedAt)))
+            rerenderQueued = true;
+
+        try
+        {
+            onRender(error);
         }
         finally
         {
@@ -309,20 +433,69 @@ function watchAndRender(input: string, render: () => Promise<void>, onRender: (e
         }
     };
 
-    // NB: Watches the containing directory rather than the file itself - editors that save atomically (write
-    // to a temp file, then rename over the target) replace the file's inode, which breaks a watch held on the
-    // file path directly.
-    const watcher = fs.watch(dir, { persistent: true }, (_eventType, changedFilename) =>
+    // NB: Watches the containing directories rather than the files themselves - editors that save atomically
+    // (write to a temp file, then rename over the target) replace the file's inode, which breaks a watch held
+    // on the file path directly. One watcher per directory, however many of its files are of interest.
+    const watch = () =>
     {
-        if (changedFilename !== base)
+        if (closed)
             return;
 
-        if (debounceTimer)
-            clearTimeout(debounceTimer);
+        const dirs = new Set([...watched].map((file) => path.dirname(file)));
 
-        debounceTimer = setTimeout(rerender, 100);
-    });
+        for (const [dir, watcher] of watchers)
+        {
+            if (dirs.has(dir))
+                continue;
 
+            watcher.close();
+            watchers.delete(dir);
+        }
+
+        for (const dir of dirs)
+        {
+            if (watchers.has(dir))
+                continue;
+
+            let watcher: fs.FSWatcher;
+
+            try
+            {
+                watcher = fs.watch(dir, { persistent: true }, (_eventType, changedFilename) =>
+                {
+                    if (!changedFilename || !watched.has(path.join(dir, changedFilename)))
+                        return;
+
+                    if (debounceTimer)
+                        clearTimeout(debounceTimer);
+
+                    debounceTimer = setTimeout(rerender, 100);
+                });
+            }
+            catch (thrown)
+            {
+                // NB: Not being able to watch the input itself is fatal. An import's directory can come and go
+                // (it's looked for again after the next render).
+                if (dir === path.dirname(entry))
+                    throw thrown;
+
+                continue;
+            }
+
+            // NB: eg. the directory was deleted. Unhandled, this would take the whole process down.
+            watcher.on("error", () =>
+            {
+                watcher.close();
+
+                if (watchers.get(dir) === watcher)
+                    watchers.delete(dir);
+            });
+
+            watchers.set(dir, watcher);
+        }
+    };
+
+    watch();
     rerender();
 
     return {
@@ -333,15 +506,20 @@ function watchAndRender(input: string, render: () => Promise<void>, onRender: (e
             if (debounceTimer)
                 clearTimeout(debounceTimer);
 
-            watcher.close();
+            for (const watcher of watchers.values())
+                watcher.close();
+
+            watchers.clear();
         },
     };
 }
 
 /**
- * Renders `input` now, and again every time it changes, until the returned watcher is closed. Each render runs
- * `sidi render` in a fresh process, so edits to a script are always picked up and TypeScript works
- * whenever tsx is installed.
+ * Renders `input` now, and again every time it - or, for a script, any file it imports from outside
+ * node_modules - changes, until the returned watcher is closed. Each render runs `sidi render` in a fresh
+ * process, so edits are always picked up and TypeScript works whenever tsx is installed.
+ *
+ * NB: Only imports are followed. A file the script loads some other way (eg. reads with fs) isn't watched.
  */
 export function watchFile(input: string, options: WatchOptions = {}): Watcher
 {
@@ -358,7 +536,7 @@ export function watchFile(input: string, options: WatchOptions = {}): Watcher
 
     args.push(...(options.args ?? []));
 
-    return watchAndRender(input, () => renderInChildProcess([BIN, "render"], args, false), options.onRender ?? ((error) =>
+    return watchAndRender(input, (onDependencies) => renderInChildProcess([BIN, "render"], args, false, onDependencies), options.onRender ?? ((error) =>
     {
         if (error)
             console.error(error.message);
@@ -422,9 +600,9 @@ export async function runCli(args: string[], rerun: string[] = [process.argv[1]]
 
     if (!isChild && values.watch)
     {
-        console.log(`Watching ${path.resolve(input)} for changes...`);
+        console.log(`Watching ${path.resolve(input)}${isMidi(input) ? "" : " and its imports"} for changes...`);
 
-        watchAndRender(input, () => renderInChildProcess(rerun, args, true), (error) =>
+        watchAndRender(input, (onDependencies) => renderInChildProcess(rerun, args, true, onDependencies), (error) =>
         {
             if (error)
                 console.error(error.message);
@@ -436,6 +614,9 @@ export async function runCli(args: string[], rerun: string[] = [process.argv[1]]
     // NB: This process can't import TypeScript, but one started with tsx can
     if (!isChild && getLoaderArgs(input).length)
         return renderInChildProcess(rerun, args, true);
+
+    if (isChild && process.env[DEPENDENCIES_ENV] && !isMidi(input))
+        reportDependencies(Number(process.env[DEPENDENCIES_ENV]));
 
     console.log(`Rendered ${await renderFile(input, options)}`);
 }

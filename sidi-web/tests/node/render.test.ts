@@ -149,54 +149,182 @@ describe("sidi render", () =>
 
         afterEach(() => child?.kill());
 
-        it("re-renders when the file changes, picking up the new contents", async () =>
+        const midiUrl = pathToFileURL(path.join(ROOT, "node_modules", "@perry-rylance", "midi", "dist", "index.js")).href;
+
+        // NB: A longer note makes a longer WAV, so a stale (cached) module would show up as an unchanged size
+        const song = (ticks: string | number, imports: string = "") => `
+            import midi from ${JSON.stringify(midiUrl)};
+            ${imports}
+            export default new midi.File().tracks([
+                new midi.Track().events([new midi.NoteOnEvent(0, 0, 60, 127), new midi.NoteOffEvent(${ticks}, 0, 60, 0)]),
+            ]);
+        `;
+
+        function watch(script: string, output: string)
         {
-            const dir = tmp();
-            const script = path.join(dir, "song.mjs");
-            const output = path.join(dir, "song.wav");
-            const midiUrl = pathToFileURL(path.join(ROOT, "node_modules", "@perry-rylance", "midi", "dist", "index.js")).href;
-
-            // NB: A longer note makes a longer WAV, so a stale (cached) module would show up as an unchanged size
-            const source = (ticks: number) => `
-                import midi from ${JSON.stringify(midiUrl)};
-                export default new midi.File().tracks([
-                    new midi.Track().events([new midi.NoteOnEvent(0, 0, 60, 127), new midi.NoteOffEvent(${ticks}, 0, 60, 0)]),
-                ]);
-            `;
-
-            fs.writeFileSync(script, source(480));
-
             child = spawn(process.execPath, [CLI, "render", script, "--watch", "--output", output], { cwd: ROOT, env: ENV });
 
-            let stdout = "";
-            let stderr = "";
-            child.stdout!.on("data", (chunk) => stdout += chunk);
-            child.stderr!.on("data", (chunk) => stderr += chunk);
+            const watching = child;
+            const out = { stdout: "", stderr: "" };
 
-            const renders = () => stdout.split("Rendered ").length - 1;
-            const waitForRenders = async (count: number) =>
+            watching.stdout!.on("data", (chunk) => out.stdout += chunk);
+            watching.stderr!.on("data", (chunk) => out.stderr += chunk);
+
+            const waitFor = async (what: string, count: () => number, expected: number) =>
             {
                 const deadline = Date.now() + 20_000;
 
-                while (renders() < count)
+                while (count() < expected)
                 {
                     if (Date.now() > deadline)
-                        throw new Error(`Timed out waiting for render ${count}.\nstdout: ${stdout}\nstderr: ${stderr}`);
+                        throw new Error(`Timed out waiting for ${what} ${expected}.\nstdout: ${out.stdout}\nstderr: ${out.stderr}`);
 
                     await new Promise((resolve) => setTimeout(resolve, 50));
                 }
             };
 
+            return {
+                out,
+                child: watching,
+                waitForRenders: (count: number) => waitFor("render", () => out.stdout.split("Rendered ").length - 1, count),
+                waitForFailures: (count: number) => waitFor("failure", () => out.stderr.split("Render exited with code").length - 1, count),
+            };
+        }
+
+        it("re-renders when the file changes, picking up the new contents", async () =>
+        {
+            const dir = tmp();
+            const script = path.join(dir, "song.mjs");
+            const output = path.join(dir, "song.wav");
+
+            fs.writeFileSync(script, song(480));
+
+            const { out, child, waitForRenders } = watch(script, output);
+
             await waitForRenders(1);
             const first = readWav(output).numSamples;
 
-            fs.writeFileSync(script, source(1920));
+            fs.writeFileSync(script, song(1920));
 
             await waitForRenders(2);
 
             expect(readWav(output).numSamples).toBeGreaterThan(first);
             expect(child.exitCode).toBeNull();
-            expect(stderr).toBe("");
+            expect(out.stderr).toBe("");
+        });
+
+        it("re-renders when a file it imports changes, however deep, in JavaScript", async () =>
+        {
+            const dir = tmp();
+            const script = path.join(dir, "song.mjs");
+            const output = path.join(dir, "song.wav");
+
+            fs.mkdirSync(path.join(dir, "lib"));
+            fs.writeFileSync(script, song("ticks", `import { ticks } from "./lib/length.mjs";`));
+            fs.writeFileSync(path.join(dir, "lib", "length.mjs"), `export { ticks } from "../ticks.mjs";`);
+            fs.writeFileSync(path.join(dir, "ticks.mjs"), `export const ticks = 480;`);
+
+            const { out, child, waitForRenders } = watch(script, output);
+
+            await waitForRenders(1);
+            const first = readWav(output).numSamples;
+
+            fs.writeFileSync(path.join(dir, "ticks.mjs"), `export const ticks = 1920;`);
+
+            await waitForRenders(2);
+            const second = readWav(output).numSamples;
+
+            expect(second).toBeGreaterThan(first);
+
+            // NB: A file in a directory of its own, so this is a second directory being watched
+            fs.writeFileSync(path.join(dir, "lib", "length.mjs"), `export const ticks = 3840;`);
+
+            await waitForRenders(3);
+
+            expect(readWav(output).numSamples).toBeGreaterThan(second);
+            expect(child.exitCode).toBeNull();
+            expect(out.stderr).toBe("");
+        });
+
+        it("re-renders when a file it imports changes, in TypeScript", async () =>
+        {
+            const dir = tmp();
+            const script = path.join(dir, "song.ts");
+            const output = path.join(dir, "song.wav");
+
+            // NB: As ES modules, so the song's default import of the MIDI library means the same as it does in .mjs
+            fs.writeFileSync(path.join(dir, "package.json"), `{ "type": "module" }`);
+
+            // NB: Extensionless, and an enum - only tsx can resolve and run this, so it's tsx's resolution being followed
+            fs.writeFileSync(script, song("Length.Note", `import { Length } from "./length";`));
+            fs.writeFileSync(path.join(dir, "length.ts"), `export enum Length { Note = 480 }`);
+
+            const { out, child, waitForRenders } = watch(script, output);
+
+            await waitForRenders(1);
+            const first = readWav(output).numSamples;
+
+            fs.writeFileSync(path.join(dir, "length.ts"), `export enum Length { Note = 1920 }`);
+
+            await waitForRenders(2);
+
+            expect(readWav(output).numSamples).toBeGreaterThan(first);
+            expect(child.exitCode).toBeNull();
+            expect(out.stderr).toBe("");
+        });
+
+        it("renders once a broken import is fixed, even if it has never rendered", async () =>
+        {
+            const dir = tmp();
+            const script = path.join(dir, "song.mjs");
+            const output = path.join(dir, "song.wav");
+
+            fs.writeFileSync(script, song("ticks", `import { ticks } from "./ticks.mjs";`));
+            fs.writeFileSync(path.join(dir, "ticks.mjs"), `export const ticks = ;`);
+
+            const { child, waitForRenders, waitForFailures } = watch(script, output);
+
+            await waitForFailures(1);
+
+            expect(fs.existsSync(output)).toBe(false);
+
+            fs.writeFileSync(path.join(dir, "ticks.mjs"), `export const ticks = 480;`);
+
+            await waitForRenders(1);
+
+            expectWav(output);
+            expect(child.exitCode).toBeNull();
+        });
+
+        it("stops watching a file that's no longer imported", async () =>
+        {
+            const dir = tmp();
+            const script = path.join(dir, "song.mjs");
+            const output = path.join(dir, "song.wav");
+
+            fs.writeFileSync(script, song("ticks", `import { ticks } from "./ticks.mjs";`));
+            fs.writeFileSync(path.join(dir, "ticks.mjs"), `export const ticks = 480;`);
+
+            const { out, waitForRenders } = watch(script, output);
+            const renders = () => out.stdout.split("Rendered ").length - 1;
+
+            await waitForRenders(1);
+
+            fs.writeFileSync(script, song(480));
+
+            await waitForRenders(2);
+
+            // NB: "Rendered" is the render process talking. The watcher only drops the import once that process
+            // has exited and reported what it loaded, a moment later.
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+
+            expect(renders()).toBe(2);
+
+            fs.writeFileSync(path.join(dir, "ticks.mjs"), `export const ticks = 1920;`);
+
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+
+            expect(renders()).toBe(2);
         });
     });
 });
