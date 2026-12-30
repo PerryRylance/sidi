@@ -160,6 +160,8 @@ The file must be the first argument after `render`. Any option not listed is lef
 
 To render TypeScript, install [tsx](https://www.npmjs.com/package/tsx) in your project (`npm install --save-dev tsx`) - `sidi render` finds and uses it by itself. JavaScript and `.mid` files need nothing extra.
 
+Your script is loaded by Node, not your bundler, so Node's module rules apply even with tsx. In particular, in a `"type": "module"` project a named import from a CommonJS dependency only works if Node can detect that export; if it can't, you'll get `Named export '…' not found`, and need `import pkg from "…"` instead (or an ESM build of the dependency).
+
 The same thing is available from code, in Node, as `@perry-rylance/sidi/render`:
 
 ```ts

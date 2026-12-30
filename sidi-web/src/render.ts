@@ -415,6 +415,11 @@ export async function runCli(args: string[], rerun: string[] = [process.argv[1]]
     }
 
     const isChild = process.env[CHILD_ENV] === "1";
+
+    // NB: Said up front, once, rather than left to be worked out from whatever Node makes of the file
+    if (!isChild && isTypeScript(input) && !isTsxActive() && !resolveTsx(input))
+        console.error(`sidi render: tsx isn't installed, so Node is loading ${input} by itself - that only works for simple files. Install it with: npm install --save-dev tsx\n`);
+
     if (!isChild && values.watch)
     {
         console.log(`Watching ${path.resolve(input)} for changes...`);
@@ -432,15 +437,5 @@ export async function runCli(args: string[], rerun: string[] = [process.argv[1]]
     if (!isChild && getLoaderArgs(input).length)
         return renderInChildProcess(rerun, args, true);
 
-    try
-    {
-        console.log(`Rendered ${await renderFile(input, options)}`);
-    }
-    catch (error)
-    {
-        if (isTypeScript(input) && !isTsxActive() && error instanceof Error && !/File not found|default export/.test(error.message))
-            error.message += "\n\nRendering a TypeScript file needs tsx - install it with: npm install --save-dev tsx";
-
-        throw error;
-    }
+    console.log(`Rendered ${await renderFile(input, options)}`);
 }
