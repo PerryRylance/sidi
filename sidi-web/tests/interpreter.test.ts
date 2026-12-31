@@ -643,7 +643,7 @@ describe.each([0, 1, 2])('with midi channel %i', (channel) => {
             ["C3", 48, 0xC4, 0x09, 0xC1, 0x07, 0x67, 0x11, 0x5A, 0x04],
             ["C4", 60, 0x89, 0x13, 0x81, 0x0F, 0xCE, 0x22, 0xB4, 0x08],
             ["C5", 72, 0x11, 0x27, 0x02, 0x1F, 0x9C, 0x45, 0x67, 0x11],
-            ["C6", 84, 0x23, 0x4E, 0x04, 0x3E, 0x39, 0x8B, 0xCF, 0x22]
+            ["C6", 84, 0x23, 0x4E, 0x04, 0x3E, 0x39, 0x8B, 0xCE, 0x22]
         ] as const;
 
         test.each(testCases)('with base note %s: default +/- 2 semitone bends write correct bytes', (noteName, key, upLo, upHi, downLo, downHi) => {
@@ -715,6 +715,77 @@ describe.each([0, 1, 2])('with midi channel %i', (channel) => {
 
             expect(sid.read(address)).toBe(rpnDownLo);
             expect(sid.read(address + 1)).toBe(rpnDownHi);
+        });
+
+        // NB: 0x2000 is the centre of the wheel's 14-bit range, which is lopsided about it (0x2000
+        // steps below, 0x1FFF above). A mapping that isn't exactly zero there plays every note a
+        // little off with the wheel at rest, and by more the wider the bend range.
+        test.each(testCases)('with base note %s: a centred pitch wheel plays the note itself, whatever the bend range', (noteName, key) => {
+            for (const range of [2, 12, 127])
+            {
+                const unbent = mockSID(new module.SID());
+                const unbentNote = new NoteOnEvent(0, channel);
+                unbentNote.key = key;
+                new MidiInterpreter(unbent).process(unbentNote);
+
+                const sid = mockSID(new module.SID());
+                const interpreter = new MidiInterpreter(sid);
+                const address = channel * 7;
+
+                for (const [controller, value] of [[101, 0], [100, 0], [6, range]])
+                {
+                    const event = new ControllerEvent(0, channel);
+                    event.controller = controller;
+                    event.value = value;
+                    interpreter.process(event);
+                }
+
+                const noteEvent = new NoteOnEvent(0, channel);
+                noteEvent.key = key;
+                interpreter.process(noteEvent);
+
+                // NB: Away from centre and back, so the centred value is what's left in the registers
+                for (const value of [0x3FFF, 0x2000])
+                {
+                    const wheelEvent = new PitchWheelEvent(0, channel);
+                    wheelEvent.value = value;
+                    interpreter.process(wheelEvent);
+                }
+
+                expect(sid.read(address)).toBe(unbent.read(address));
+                expect(sid.read(address + 1)).toBe(unbent.read(address + 1));
+            }
+        });
+
+        // NB: Full down is exactly -1, so a 12 semitone bend down lands on the note an octave below
+        test.each(testCases)('with base note %s: a pitch wheel at its lowest value bends a whole 12 semitone range down', (noteName, key) => {
+            const octaveBelow = mockSID(new module.SID());
+            const octaveBelowNote = new NoteOnEvent(0, channel);
+            octaveBelowNote.key = key - 12;
+            new MidiInterpreter(octaveBelow).process(octaveBelowNote);
+
+            const sid = mockSID(new module.SID());
+            const interpreter = new MidiInterpreter(sid);
+            const address = channel * 7;
+
+            for (const [controller, value] of [[101, 0], [100, 0], [6, 12]])
+            {
+                const event = new ControllerEvent(0, channel);
+                event.controller = controller;
+                event.value = value;
+                interpreter.process(event);
+            }
+
+            const noteEvent = new NoteOnEvent(0, channel);
+            noteEvent.key = key;
+            interpreter.process(noteEvent);
+
+            const wheelEvent = new PitchWheelEvent(0, channel);
+            wheelEvent.value = 0;
+            interpreter.process(wheelEvent);
+
+            expect(sid.read(address)).toBe(octaveBelow.read(address));
+            expect(sid.read(address + 1)).toBe(octaveBelow.read(address + 1));
         });
 
         test('data entry MSB without RPN selection does not alter default bend range', () => {

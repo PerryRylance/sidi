@@ -274,12 +274,14 @@ void MidiInterpreter::processPitchWheel (const juce::MidiMessage& message)
     const int channel = message.getChannel() - 1;
     const int value = message.getPitchWheelValue();
 
-    // NB: Mirrors @perry-rylance/midi's PitchWheelEvent amount getter -
-    // the raw 14-bit value doesn't map symmetrically about the centre,
-    // see sidi-web/node_modules/@perry-rylance/midi's PitchWheelEvent.js.
-    const float amount = value <= 0x2000
-        ? (float) (-1.0 + 2.0 * ((1.0 + value) / 0x3FFF))
-        : (float) (-1.0 + 2.0 * ((double) value / 0x3FFF));
+    // NB: Mirrors @perry-rylance/midi's PitchWheelEvent amount getter (as of 1.3.0, see
+    // sidi-web/node_modules/@perry-rylance/midi's PitchWheelEvent.js). The 14-bit range is
+    // lopsided about centre (0x2000) - there are 0x2000 steps below it and only 0x1FFF above -
+    // so each side is scaled by its own size to give exactly -1, 0 and +1.
+    const int offset = value - 0x2000;
+    const float amount = offset <= 0
+        ? (float) ((double) offset / 0x2000)
+        : (float) ((double) offset / 0x1FFF);
 
     pitchBendAmount[(size_t) channel] = amount;
     updateFrequency (channel);

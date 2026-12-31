@@ -23,13 +23,15 @@ public:
             { "C3", 48, 0xC4, 0x09, 0xC1, 0x07, 0x67, 0x11, 0x5A, 0x04 },
             { "C4", 60, 0x89, 0x13, 0x81, 0x0F, 0xCE, 0x22, 0xB4, 0x08 },
             { "C5", 72, 0x11, 0x27, 0x02, 0x1F, 0x9C, 0x45, 0x67, 0x11 },
-            { "C6", 84, 0x23, 0x4E, 0x04, 0x3E, 0x39, 0x8B, 0xCF, 0x22 },
+            { "C6", 84, 0x23, 0x4E, 0x04, 0x3E, 0x39, 0x8B, 0xCE, 0x22 },
         };
 
         for (int channel = 0; channel < 3; ++channel)
         {
             testDefaultBendRange (channel, cases);
             testRpnConfiguredBendRange (channel, cases);
+            testCentredPitchWheelPlaysTheNoteItself (channel, cases);
+            testLowestPitchWheelBendsAWholeRangeDown (channel, cases);
             testDataEntryWithoutRpnSelection (channel);
             testDataEntryUnderNonZeroRpn (channel);
             testPitchBendDoesNotAffectOtherChannel (channel);
@@ -44,6 +46,73 @@ private:
         int defaultUpLo, defaultUpHi, defaultDownLo, defaultDownHi;
         int rpnUpLo, rpnUpHi, rpnDownLo, rpnDownHi;
     };
+
+    static void selectBendRange (MidiInterpreter& interpreter, int channel, int semitones)
+    {
+        interpreter.process (juce::MidiMessage::controllerEvent (channel + 1, ContinuousController::RpnMsb, 0));
+        interpreter.process (juce::MidiMessage::controllerEvent (channel + 1, ContinuousController::RpnLsb, 0));
+        interpreter.process (juce::MidiMessage::controllerEvent (channel + 1, ContinuousController::DataEntryMsb, semitones));
+    }
+
+    // NB: 0x2000 is the centre of the wheel's 14-bit range, which is lopsided about it (0x2000
+    // steps below, 0x1FFF above). A mapping that isn't exactly zero there plays every note a
+    // little off with the wheel at rest, and by more the wider the bend range. Mirrors the test
+    // of the same name in sidi-web/tests/interpreter.test.ts.
+    void testCentredPitchWheelPlaysTheNoteItself (int channel, const std::vector<Case>& cases)
+    {
+        beginTest ("a centred pitch wheel plays the note itself, whatever the bend range, channel " + juce::String (channel));
+
+        const size_t address = (size_t) channel * 7;
+
+        for (auto& c : cases)
+        {
+            for (int range : { 2, 12, 127 })
+            {
+                FakeSidChip unbent;
+                MidiInterpreter unbentInterpreter (unbent);
+                unbentInterpreter.process (juce::MidiMessage::noteOn (channel + 1, c.key, (juce::uint8) 127));
+
+                FakeSidChip sid;
+                MidiInterpreter interpreter (sid);
+
+                selectBendRange (interpreter, channel, range);
+                interpreter.process (juce::MidiMessage::noteOn (channel + 1, c.key, (juce::uint8) 127));
+
+                // NB: Away from centre and back, so the centred value is what's left in the registers
+                interpreter.process (juce::MidiMessage::pitchWheel (channel + 1, 0x3FFF));
+                interpreter.process (juce::MidiMessage::pitchWheel (channel + 1, 0x2000));
+
+                const juce::String label = juce::String (c.noteName) + " at range " + juce::String (range);
+                expectEquals ((int) sid.registers[address], (int) unbent.registers[address], label + " lo byte");
+                expectEquals ((int) sid.registers[address + 1], (int) unbent.registers[address + 1], label + " hi byte");
+            }
+        }
+    }
+
+    // NB: Full down is exactly -1, so a 12 semitone bend down lands on the note an octave below
+    void testLowestPitchWheelBendsAWholeRangeDown (int channel, const std::vector<Case>& cases)
+    {
+        beginTest ("a pitch wheel at its lowest value bends a whole 12 semitone range down, channel " + juce::String (channel));
+
+        const size_t address = (size_t) channel * 7;
+
+        for (auto& c : cases)
+        {
+            FakeSidChip octaveBelow;
+            MidiInterpreter octaveBelowInterpreter (octaveBelow);
+            octaveBelowInterpreter.process (juce::MidiMessage::noteOn (channel + 1, c.key - 12, (juce::uint8) 127));
+
+            FakeSidChip sid;
+            MidiInterpreter interpreter (sid);
+
+            selectBendRange (interpreter, channel, 12);
+            interpreter.process (juce::MidiMessage::noteOn (channel + 1, c.key, (juce::uint8) 127));
+            interpreter.process (juce::MidiMessage::pitchWheel (channel + 1, 0));
+
+            expectEquals ((int) sid.registers[address], (int) octaveBelow.registers[address], juce::String (c.noteName) + " lo byte");
+            expectEquals ((int) sid.registers[address + 1], (int) octaveBelow.registers[address + 1], juce::String (c.noteName) + " hi byte");
+        }
+    }
 
     void testDefaultBendRange (int channel, const std::vector<Case>& cases)
     {

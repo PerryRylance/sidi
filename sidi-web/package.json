@@ -79,7 +79,7 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
-    "@perry-rylance/midi": "^1.2.2",
+    "@perry-rylance/midi": "^1.3.0",
     "@perry-rylance/midi-macros": "^0.0.4",
     "@types/audioworklet": "^0.0.100",
     "@types/node": "^25.9.3",
