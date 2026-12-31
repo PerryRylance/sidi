@@ -29,6 +29,12 @@ public:
 
     void process (const juce::MidiMessage& message);
 
+    // NB: Commits any frequency set directly (see ContinuousController::FrequencyLow/Mid/High and
+    // frequencyRegister below) to the chip, as one low/high pair. Must be called before the chip
+    // is next clocked - AdsrWorkaroundEngine::clockAndWrite does. Mirrors sidi-web's
+    // MidiInterpreter.flush, less the control register bits that defers and this doesn't.
+    void flush();
+
     // NB: Safe to call from any thread; used by the editor to display live
     // interpreter state (not reflected in the SID's own registers) without
     // touching the audio thread's data.
@@ -96,6 +102,7 @@ private:
     void resetOscillator (int channel);
 
     void updateFrequency (int channel);
+    void writeFrequency (int channel);
 
     ISidChip& sid;
 
@@ -118,4 +125,16 @@ private:
     std::array<std::atomic<uint8_t>, 3> rpnLsb { 127, 127, 127 };
     std::array<std::atomic<uint8_t>, 3> maxBendSemitones { 2, 2, 2 };
     std::array<std::atomic<float>, 3> pitchBendAmount { 0.0f, 0.0f, 0.0f };
+
+    // NB: Direct frequency control. frequencyRegister shadows what each oscillator's frequency
+    // registers hold, or are about to: a controller replaces its own bits of it, and
+    // frequencyDirtyBits notes which bits those were. Nothing is written until flush(), for two
+    // reasons. The controllers that make up one frequency arrive one at a time, and writing as
+    // each arrived would put frequencies on the chip that nobody asked for. And it makes the
+    // outcome the same whatever order the messages of one sample arrive in - a note on or pitch
+    // wheel on that sample (see updateFrequency) fills in only the bits no controller has set,
+    // before or after it - which a VST3 host doesn't keep (see ContinuousController.h). Mirrors
+    // sidi-web's MidiInterpreter.
+    std::array<uint16_t, 3> frequencyRegister {};
+    std::array<uint16_t, 3> frequencyDirtyBits {};
 };

@@ -17,6 +17,28 @@ namespace
 
         return (int) std::round (((double) value / (double) maxIn) * (double) maxOut);
     }
+
+    // NB: The nearest value a 16-bit frequency register can hold - out of range clamps, a pitch
+    // the chip can't reach (MIDI note 107 and up at the PAL clock) is an ordinary thing to be
+    // asked for. These three mirror the functions of the same names in sidi-web/src/Frequency.ts.
+    int clampFrequencyRegister (double registerValue)
+    {
+        if (std::isnan (registerValue))
+            return 0;
+
+        // NB: Limited as a double, before the cast - casting one too big for an int is undefined
+        return (int) std::round (juce::jlimit (0.0, 65535.0, registerValue));
+    }
+
+    int getFrequencyRegisterFromHz (double hz, double clockFrequencyHz)
+    {
+        return clampFrequencyRegister ((hz * 16777216.0) / clockFrequencyHz);
+    }
+
+    int getFrequencyRegisterFromMidiPitch (double pitch, double clockFrequencyHz)
+    {
+        return getFrequencyRegisterFromHz (440.0 * std::pow (2.0, (pitch - 69.0) / 12.0), clockFrequencyHz);
+    }
 }
 
 MidiInterpreter::MidiInterpreter (ISidChip& sidChip, uint8_t initialControlRegister, uint8_t initialSustainRelease,
@@ -56,6 +78,10 @@ void MidiInterpreter::process (const juce::MidiMessage& message)
         processPitchWheel (message);
 }
 
+// NB: Sets the frequency from the note being played and its pitch bend. This is what a note on or
+// a pitch wheel does, and how they take the frequency back from one set directly: by simply
+// writing over it. The exception is a direct frequency on the same sample, which is still waiting
+// on flush() - the bits it set are kept, so it wins that sample whichever of the two came first.
 void MidiInterpreter::updateFrequency (int channel)
 {
     const int key = lastPressedKey[(size_t) channel];
@@ -66,13 +92,35 @@ void MidiInterpreter::updateFrequency (int channel)
     const double bendRange = (double) maxBendSemitones[(size_t) channel];
     const double bentKey = (double) key + (bendAmount * bendRange);
 
-    const double frequencyHz = 440.0 * std::pow (2.0, (bentKey - 69.0) / 12.0);
-    const int regValue = (int) std::round ((frequencyHz * 16777216.0) / clockFrequencyHz);
-    const int clamped = juce::jlimit (0, 65535, regValue);
+    const int dirtyBits = frequencyDirtyBits[(size_t) channel];
+    const int fromKey = getFrequencyRegisterFromMidiPitch (bentKey, clockFrequencyHz);
 
+    frequencyRegister[(size_t) channel] = (uint16_t) ((fromKey & ~dirtyBits) | (frequencyRegister[(size_t) channel] & dirtyBits));
+
+    // NB: Written now if nothing's waiting, as it always has been. Otherwise flush() writes it.
+    if (dirtyBits == 0)
+        writeFrequency (channel);
+}
+
+void MidiInterpreter::writeFrequency (int channel)
+{
     const int offset = channel * 7;
-    sid.write (offset + 0, (uint8_t) (clamped & 0xFF));
-    sid.write (offset + 1, (uint8_t) ((clamped >> 8) & 0xFF));
+    const int registerValue = frequencyRegister[(size_t) channel];
+
+    sid.write (offset + 0, (uint8_t) (registerValue & 0xFF));
+    sid.write (offset + 1, (uint8_t) ((registerValue >> 8) & 0xFF));
+}
+
+void MidiInterpreter::flush()
+{
+    for (int channel = 0; channel < 3; ++channel)
+    {
+        if (frequencyDirtyBits[(size_t) channel] != 0)
+        {
+            writeFrequency (channel);
+            frequencyDirtyBits[(size_t) channel] = 0;
+        }
+    }
 }
 
 void MidiInterpreter::processNoteOn (const juce::MidiMessage& message)
@@ -244,7 +292,7 @@ void MidiInterpreter::processPitchWheel (const juce::MidiMessage& message)
 //     note's note off still finds its key and releases the gate (clearing the key while the gate
 //     is high would strand the note)
 // NB: sidi-web defers the waveform bits to flush() so a reset followed by a new waveform in the
-// same tick never exposes an empty one to the chip. There's no flush() here, control register
+// same tick never exposes an empty one to the chip. flush() here doesn't do that, control register
 // writes go straight to the chip like every other waveform CC does.
 void MidiInterpreter::resetOscillator (int channel)
 {
@@ -272,7 +320,8 @@ void MidiInterpreter::resetOscillator (int channel)
     maxBendSemitones[(size_t) channel] = 2;
     pitchBendAmount[(size_t) channel] = 0.0f;
 
-    // NB: Re-centres a note that's still sounding, no-op without one
+    // NB: Re-centres a note that's still sounding, no-op without one. The frequency itself isn't
+    // reset - a reset never has touched it - and nor is one set directly that's waiting on flush().
     updateFrequency (channel);
 }
 
@@ -286,6 +335,29 @@ void MidiInterpreter::processController (const juce::MidiMessage& message)
 
     switch (controller)
     {
+        case FrequencyLow:
+        case FrequencyMid:
+        case FrequencyHigh:
+        {
+            // NB: The high controller has only bits 14 and 15 to give, the rest of its value is ignored
+            int shift = 0;
+            int mask = 0;
+
+            switch (controller)
+            {
+                case FrequencyLow:  shift = 0;  mask = 0x007F; break;
+                case FrequencyMid:  shift = 7;  mask = 0x3F80; break;
+                case FrequencyHigh: shift = 14; mask = 0xC000; break;
+            }
+
+            const int currentVal = frequencyRegister[(size_t) channel];
+
+            // NB: Not written to the chip here - see flush() and the comment on frequencyRegister
+            frequencyRegister[(size_t) channel] = (uint16_t) ((currentVal & ~mask) | ((value << shift) & mask));
+            frequencyDirtyBits[(size_t) channel] = (uint16_t) (frequencyDirtyBits[(size_t) channel] | mask);
+            break;
+        }
+
         case FilterCutoff:
         {
             const int mapped = getExtrapolatedBitValue (value, 7, 11);

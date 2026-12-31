@@ -4,6 +4,17 @@
 // contract shared between sidi-web and sidi-vst.
 namespace ContinuousController
 {
+    // Direct control of an oscillator's 16-bit frequency register, split across three controllers
+    // as a 7-bit value can't carry it: bits 0-6, bits 7-13 and (in the two lowest bits of the
+    // value) bits 14-15. Each is sent at most once to set a frequency and they can arrive in any
+    // order, which matters here: VST3 has no MIDI controllers, a host hands them over as
+    // parameter changes, and JUCE turns those back into controller messages one parameter at a
+    // time - so the controllers of one sample arrive grouped by number, not in the order they
+    // were sent. See MidiInterpreter::processController and flush.
+    constexpr int FrequencyLow = 20;
+    constexpr int FrequencyMid = 21;
+    constexpr int FrequencyHigh = 22;
+
     constexpr int PulseWidth = 75;
 
     constexpr int Attack = 76;

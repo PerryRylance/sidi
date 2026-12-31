@@ -16,9 +16,14 @@ void AdsrWorkaroundEngine::prepare (double sampleRate)
     lastNoteOnPlayAtSample.fill (-1);
 }
 
-void AdsrWorkaroundEngine::clockAndWrite (ISidChip& sid, std::vector<int16_t>& sidOutputBuffer,
+void AdsrWorkaroundEngine::clockAndWrite (ISidChip& sid, MidiInterpreter& interpreter, std::vector<int16_t>& sidOutputBuffer,
                                            juce::AudioBuffer<float>& buffer, int outputStart, int numSamplesToClock)
 {
+    // NB: Ahead of the early return - a message on the last sample of a block leaves nothing to
+    // clock after it, and what it deferred still has to be written on that sample, not on the
+    // next block's first
+    interpreter.flush();
+
     if (numSamplesToClock <= 0)
         return;
 
@@ -53,7 +58,7 @@ void AdsrWorkaroundEngine::runEventLoop (juce::AudioBuffer<float>& buffer, ISidC
         const int delta = event.position - currentSample;
         if (delta > 0)
         {
-            clockAndWrite (sid, sidOutputBuffer, buffer, currentSample, delta);
+            clockAndWrite (sid, interpreter, sidOutputBuffer, buffer, currentSample, delta);
             currentSample += delta;
         }
 
@@ -106,8 +111,8 @@ void AdsrWorkaroundEngine::runEventLoop (juce::AudioBuffer<float>& buffer, ISidC
         ++index;
     }
 
-    if (currentSample < numSamples)
-        clockAndWrite (sid, sidOutputBuffer, buffer, currentSample, numSamples - currentSample);
+    // NB: Unconditional, clockAndWrite has a flush to do even with nothing left to clock
+    clockAndWrite (sid, interpreter, sidOutputBuffer, buffer, currentSample, numSamples - currentSample);
 }
 
 // NB: Called for every message as it arrives while engaged, ahead of its

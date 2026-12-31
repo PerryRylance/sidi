@@ -40,6 +40,7 @@ TEST_SOURCES := \
     PitchBendAndRpnRangeInterpretationTests.cpp \
     AdsrWorkaroundInterpretationTests.cpp \
     ResetInterpretationTests.cpp \
+    FrequencyInterpretationTests.cpp \
     AdsrWorkaroundEngineTests.cpp \
     AdsrWorkaroundRetriggerTests.cpp
 

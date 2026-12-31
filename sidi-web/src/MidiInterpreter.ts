@@ -2,8 +2,9 @@ import { Event, ControlEvent, MetaEvent, NoteOnEvent, NoteOffEvent, ControllerEv
 import { SID } from "../compiled/libresidfp";
 import { Pal } from "./ClockFrequencyHz";
 import ContinuousController from "./ContinuousController";
+import { getFrequencyRegisterFromMidiPitch } from "./Frequency";
 
-const { Attack, Decay, PulseWidth, Release, Sustain, Tri, Saw, Pulse, Noise, Gate, Sync, Ring, Test, FilterCutoff, FilterResonance, FilterEnable, FilterLowPass, FilterBandPass, FilterHighPass, Oscillator3Mute, MainVolume, AdsrWorkaroundGlobal, AdsrWorkaroundChannel, Reset } = ContinuousController;
+const { FrequencyLow, FrequencyMid, FrequencyHigh, Attack, Decay, PulseWidth, Release, Sustain, Tri, Saw, Pulse, Noise, Gate, Sync, Ring, Test, FilterCutoff, FilterResonance, FilterEnable, FilterLowPass, FilterBandPass, FilterHighPass, Oscillator3Mute, MainVolume, AdsrWorkaroundGlobal, AdsrWorkaroundChannel, Reset } = ContinuousController;
 
 export default class MidiInterpreter
 {
@@ -33,6 +34,18 @@ export default class MidiInterpreter
     private rpnLsb: Uint8Array = new Uint8Array([127, 127, 127]);
     private maxBendSemitones: Uint8Array = new Uint8Array([2, 2, 2]);
     private pitchBendAmount: Float32Array = new Float32Array(3);
+
+    // NB: Direct frequency control (see ContinuousController.FrequencyLow/Mid/High). frequencyRegister
+    // shadows what each oscillator's frequency registers hold, or are about to: a controller replaces
+    // its own bits of it, and frequencyDirtyBits notes which bits those were. Nothing is written until
+    // flush(), for two reasons. The controllers that make up one frequency arrive one at a time, and
+    // writing as each arrived would put frequencies on the chip that nobody asked for. And it makes
+    // the outcome the same whatever order the events of one tick arrive in - a note on or pitch wheel
+    // in that tick (see updateFrequency) fills in only the bits no controller has set, before or
+    // after it. A VST3 host doesn't keep that order, so sidi-vst can't depend on it, and so neither
+    // can this.
+    private frequencyRegister: Uint16Array = new Uint16Array(3);
+    private frequencyDirtyBits: Uint16Array = new Uint16Array(3);
 
     constructor(
         private sid: SID,
@@ -75,6 +88,10 @@ export default class MidiInterpreter
         return Math.round((value / maxIn) * maxOut);
     }
 
+    // NB: Sets the frequency from the note being played and its pitch bend. This is what a note on
+    // or a pitch wheel does, and how they take the frequency back from one set directly: by simply
+    // writing over it. The exception is a direct frequency in the same tick, which is still waiting
+    // on flush() - the bits it set are kept, so it wins that tick whichever of the two came first.
     private updateFrequency(channel: number): void
     {
         const key = this.lastPressedKey[channel];
@@ -84,16 +101,23 @@ export default class MidiInterpreter
         const bendRange = this.maxBendSemitones[channel];
         const bentKey = key + (bendAmount * bendRange);
 
-        const frequencyHz = 440 * Math.pow(2, (bentKey - 69) / 12);
-        const regValue = Math.round((frequencyHz * 16777216) / this.clockFrequencyHz);
-        const clamped = Math.max(0, Math.min(65535, regValue));
+        const dirtyBits = this.frequencyDirtyBits[channel];
+        const fromKey = getFrequencyRegisterFromMidiPitch(bentKey, this.clockFrequencyHz);
 
+        this.frequencyRegister[channel] = (fromKey & ~dirtyBits) | (this.frequencyRegister[channel] & dirtyBits);
+
+        // NB: Written now if nothing's waiting, as it always has been. Otherwise flush() writes it.
+        if (!dirtyBits)
+            this.writeFrequency(channel);
+    }
+
+    private writeFrequency(channel: number): void
+    {
         const offset = channel * 7;
-        const lo = clamped & 0xFF;
-        const hi = (clamped >> 8) & 0xFF;
+        const registerValue = this.frequencyRegister[channel];
 
-        this.sid.write(offset + 0, lo);
-        this.sid.write(offset + 1, hi);
+        this.sid.write(offset + 0, registerValue & 0xFF);
+        this.sid.write(offset + 1, (registerValue >> 8) & 0xFF);
     }
 
     private processNoteOn(event: NoteOnEvent): void
@@ -334,7 +358,8 @@ export default class MidiInterpreter
         this.maxBendSemitones[channel] = 2;
         this.pitchBendAmount[channel] = 0;
 
-        // NB: Re-centres a note that's still sounding, no-op without one
+        // NB: Re-centres a note that's still sounding, no-op without one. The frequency itself isn't
+        // reset - a reset never has touched it - and nor is one set directly that's waiting on flush().
         this.updateFrequency(channel);
     }
 
@@ -392,6 +417,27 @@ export default class MidiInterpreter
                 const mapped = this.getExtrapolatedBitValue(event.value, 7, 4);
                 this.filterModeVolumeSelect = (this.filterModeVolumeSelect & 0xF0) | mapped;
                 this.sid.write(0x18, this.filterModeVolumeSelect);
+                break;
+            }
+
+            case FrequencyLow:
+            case FrequencyMid:
+            case FrequencyHigh: {
+                if(event.channel > 2) return;
+
+                // NB: The high controller has only bits 14 and 15 to give, the rest of its value is ignored
+                const config: Record<number, { shift: number, mask: number }> = {
+                    [FrequencyLow]:  { shift: 0,  mask: 0x007F },
+                    [FrequencyMid]:  { shift: 7,  mask: 0x3F80 },
+                    [FrequencyHigh]: { shift: 14, mask: 0xC000 },
+                };
+
+                const { shift, mask } = config[event.controller];
+                const currentVal = this.frequencyRegister[event.channel];
+
+                // NB: Not written to the chip here - see flush() and the comment on frequencyRegister
+                this.frequencyRegister[event.channel] = (currentVal & ~mask) | ((event.value << shift) & mask);
+                this.frequencyDirtyBits[event.channel] |= mask;
                 break;
             }
 
@@ -503,10 +549,11 @@ export default class MidiInterpreter
         }
     }
 
-    // NB: Commits any control register bits (waveform/sync/ring/test - not gate, which processNoteOn
-    // and processNoteOff always write immediately for their own reasons) deferred by processController.
+    // NB: Commits what processController deferred: any control register bits (waveform/sync/ring/test
+    // - not gate, which processNoteOn and processNoteOff always write immediately for their own
+    // reasons), and any frequency set directly (see frequencyRegister), as one low/high pair.
     // Must be called before any real time advance (Processor.process()'s clock() calls) - otherwise a
-    // voice change with no accompanying note on/off at the same tick would never reach the chip.
+    // change with no accompanying note on/off at the same tick would never reach the chip.
     flush(): void
     {
         for (let channel = 0; channel < 3; channel++)
@@ -515,6 +562,12 @@ export default class MidiInterpreter
             {
                 this.sid.write(channel * 7 + 4, this.controlRegister[channel]);
                 this.controlRegisterDirty[channel] = false;
+            }
+
+            if (this.frequencyDirtyBits[channel])
+            {
+                this.writeFrequency(channel);
+                this.frequencyDirtyBits[channel] = 0;
             }
         }
     }

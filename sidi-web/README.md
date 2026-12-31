@@ -111,6 +111,19 @@ const midi = new File().tracks([
 
 These are ordinary `ControllerEvent`s from [`@perry-rylance/midi`](https://www.npmjs.com/package/@perry-rylance/midi), which you need installed. It's a small separate entry, so importing it doesn't pull in the emulator.
 
+It also exports `FrequencyEventsFactory`, which sets an oscillator's frequency to an exact register value, a frequency in Hz or a fractional MIDI pitch, with none of the granularity of a note and a pitch wheel:
+
+```ts
+import { FrequencyEventsFactory } from "@perry-rylance/sidi/grammar";
+
+track.events([
+    new NoteOnEvent(0, 0, 60, 127),
+    ...FrequencyEventsFactory.createFromMidiPitch(0, 60.5), // oscillator, pitch - a quarter tone above middle C
+]);
+```
+
+See [direct frequency control](../README.md#direct-frequency-control) in the main README for how it behaves alongside notes and pitch bends, and what the three controllers behind it carry.
+
 ## Usage (Node)
 
 The library entry needs [`@perry-rylance/midi`](https://www.npmjs.com/package/@perry-rylance/midi) installed alongside it (the browser helper and worklet don't).

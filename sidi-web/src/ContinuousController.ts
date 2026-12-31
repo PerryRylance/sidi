@@ -1,4 +1,14 @@
 const ContinuousController = {
+    // Direct control of an oscillator's 16-bit frequency register, split across three controllers
+    // as a 7-bit value can't carry it: bits 0-6, bits 7-13 and (in the two lowest bits of the
+    // value) bits 14-15. Each is sent at most once to set a frequency and they can arrive in any
+    // order, which matters: a VST3 host hands over the controllers of one moment grouped by
+    // number, not in the order they were sent. See MidiInterpreter.processController and flush.
+    // Mirrors sidi-vst's ContinuousController.h.
+    FrequencyLow: 20,
+    FrequencyMid: 21,
+    FrequencyHigh: 22,
+
     PulseWidth: 75,
 
     Attack: 76,

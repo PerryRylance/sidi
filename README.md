@@ -25,6 +25,9 @@ Controllers which are `continuous` use the full range of the controlleres parame
 |-----|----------------------------------|----------------------------------------------------------------------------|---------|------------|
 | 6   | Data Entry MSB                   | Sets pitch bend range in semitones (when RPN 0 is selected via CC 100/101) | 1 - 3   | continuous |
 | 7   | Main Volume                      | Master volume                                                              | Any     | continuous |
+| 20  | Frequency Low                    | Bits 0 - 6 of the oscillator's frequency register (see below)              | 1 - 3   | continuous |
+| 21  | Frequency Mid                    | Bits 7 - 13 of the oscillator's frequency register (see below)             | 1 - 3   | continuous |
+| 22  | Frequency High                   | Bits 14 - 15 of the oscillator's frequency register, value 0 - 3           | 1 - 3   | continuous |
 | 71  | Filter Resonance                 | Filter resonance                                                           | Any     | continuous |
 | 74  | Filter Cutoff                    | Filter cutoff frequency                                                    | Any     | continuous |
 | 75  | Pulse Width                      | Oscillator pulse width                                                     | 1 - 3   | continuous |
@@ -55,6 +58,64 @@ Controllers which are `continuous` use the full range of the controlleres parame
 - Sidi automatically sets the oscillator frequency based on MIDI note on event pitches.
 - Sidi automatically turns on the `GATE` bit when a MIDI note on message is received.
 - Sidi is monophonic, and will track the last note on key per channel, turning of the `GATE` bit when the most recent key pressed is released.
+
+### Direct frequency control
+A note and a pitch wheel can only reach some of the frequencies the SID can play. CCs 20, 21 and 22 set an oscillator's 16-bit frequency register to any exact value instead, which is what you want for fine sweeps, vibrato, detuning and tunings other than equal temperament.
+
+The register value is split across the three controllers, since one controller's value only has 7 bits:
+
+| CC | Carries      | From a register value `r` |
+|----|--------------|---------------------------|
+| 20 | Bits 0 - 6   | `r & 0x7F`                |
+| 21 | Bits 7 - 13  | `(r >> 7) & 0x7F`         |
+| 22 | Bits 14 - 15 | `(r >> 14) & 0x03`        |
+
+For example the register value `0xABCD` is CC 20 = `0x4D`, CC 21 = `0x57`, CC 22 = `0x02`.
+
+- **Send the three at the same moment**, in any order. The frequency reaches the chip once, whole - never part old value, part new.
+- **The frequency played is `r * clock / 16777216` Hz**, so `r = Hz * 16777216 / clock`, rounded. The clock is 985248Hz (PAL) in the plugin and by default in sidi-web. A register value is specific to its clock: the same MIDI played on a chip clocked at 1022727Hz (NTSC) is about 3.8% sharp.
+- **It doesn't open the gate**, so a note on is still what starts the envelope. Send the frequency at the same moment as the note on, before or after it, and it's the frequency the note is heard at - the key of the note on is then irrelevant.
+- **It holds until a later note on or pitch wheel** on that oscillator, either of which sets the frequency from the key and bend as usual. At the same moment as a direct frequency, the direct frequency wins.
+- **A controller you don't send keeps the bits it last had**, so a small step in a sweep is often CC 20 alone. After a note on or pitch wheel, those bits are the bits of the frequency that set.
+- CC 22 uses only the two lowest bits of its value. CC 121 (Reset) leaves the frequency as it is.
+
+The highest frequency the register can hold is `65535 * clock / 16777216`, ~3848Hz at the PAL clock. Anything higher plays at that: a direct frequency can't ask for more, and a note that comes to more once bent (key 107 and above, unbent) is clamped to it.
+
+> ⚠️ In a DAW, how faithfully controllers reach the plugin is up to the host. Two frequencies for one oscillator inside the same sample can't be told apart, and a host that thins out or smooths controller data will change what's played.
+
+#### In sidi-web
+`@perry-rylance/sidi/grammar` has a factory that makes the three events for you:
+
+```ts
+import { File, Track, NoteOnEvent, NoteOffEvent } from "@perry-rylance/midi";
+import { FrequencyEventsFactory, SawEvent } from "@perry-rylance/sidi/grammar";
+
+const oscillator = 0;
+
+const midi = new File().tracks([
+    new Track().events([
+        new SawEvent(0, oscillator, true),
+        new NoteOnEvent(0, oscillator, 60, 127),                        // opens the gate, its key isn't heard
+        ...FrequencyEventsFactory.createFromHz(oscillator, 261.63),     // closest register value to 261.63Hz
+        ...FrequencyEventsFactory.createFromMidiPitch(oscillator, 60.5),// a quarter tone above middle C
+        ...FrequencyEventsFactory.create(oscillator, 0x1167),           // the register value itself
+        new NoteOffEvent(480, oscillator, 60),
+    ]),
+]);
+```
+
+| Method | Sets the frequency to |
+|--------|-----------------------|
+| `create(oscillator, registerValue)` | `registerValue`, rounded to the nearest whole number |
+| `createFromHz(oscillator, hz, clockFrequencyHz?)` | the register value closest to `hz` |
+| `createFromMidiPitch(oscillator, pitch, clockFrequencyHz?)` | the register value closest to MIDI note number `pitch`, where 69 is A4 at 440Hz |
+
+- `hz` and `pitch` can be fractional and aren't rounded - only the register value they come to is. A whole-numbered `pitch` gives exactly the frequency a note on of that key does.
+- `clockFrequencyHz` defaults to PAL. Pass the clock of the chip the MIDI will be played on if it's something else (see `ClockFrequencyHz` in `@perry-rylance/sidi`) - the plugin's is always PAL.
+- Out of range values are clamped to what the register can hold (0 - 65535), they don't throw. An oscillator that doesn't exist does.
+- Each call returns three events with a delta of zero, so they land on the tick of whatever precedes them. To put time before a frequency, set the `delta` of the first: `const events = FrequencyEventsFactory.create(0, 0x1167); events[0].delta = 24;`
+
+The events themselves are exported too, as `FrequencyLowEvent`, `FrequencyMidEvent` and `FrequencyHighEvent`, each taking `(delta, oscillator, value)`.
 
 ### ADSR workaround
 Since [libresidfp](https://github.com/libsidplayfp/libresidfp) is a faithful reproduction of the SID, it features the infamous [ADSR quirk](https://csdb.dk/forums/?roomid=14&topicid=27340&showallposts=1), which you may experience by re-triggering notes whilst changing the envelope parameters - this sometimes creates a ~30ms delay effect which is especially noticable when trying to leverage a single oscillator for percussive patterns of varying timbre.
@@ -98,8 +159,9 @@ This compiles `sidi-web/agents/SID_bindings.cpp` against `../libresidfp-main` in
 TODO: Instructions on how to build JS module for bundling
 
 ## Limitations
-- MIDI 1.0 CC message parameters are 7 bit numbers, many of the SID chips registers have a higher bit depth than this, and so this interface does not expose the full granularity of the underlying chip.
-- MIDI 1.0 pitch bend messages are 14 bit numbers (+/- 7 bits) and will also suffer from degraded granularity versus a real C64 setup especially when using a large pitch bend range.
+- MIDI 1.0 CC message parameters are 7 bit numbers, many of the SID chips registers have a higher bit depth than this, and so this interface does not expose the full granularity of the underlying chip. The exception is the frequency register, see [direct frequency control](#direct-frequency-control).
+- MIDI 1.0 pitch bend messages are 14 bit numbers (+/- 7 bits) and will also suffer from degraded granularity versus a real C64 setup especially when using a large pitch bend range. [Direct frequency control](#direct-frequency-control) doesn't.
+- The frequency register tops out at ~3848Hz at the PAL clock, so MIDI notes of key 107 and above all play at that frequency.
 
 ## Planning
 Future versions will:

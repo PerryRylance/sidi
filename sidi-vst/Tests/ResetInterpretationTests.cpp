@@ -10,7 +10,7 @@
 // gate are deliberately left alone, and the value is ignored completely - the spec says it should
 // be zero, but we act on it regardless.
 //
-// NB: Unlike sidi-web, this interpreter has no flush() - control register writes go straight to
+// NB: Unlike sidi-web, this interpreter's flush() defers no control register writes - they go straight to
 // the chip - so there are no deferred-write tests here.
 class ResetInterpretationTests : public juce::UnitTest
 {

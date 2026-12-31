@@ -90,7 +90,8 @@ private:
 
     void noteArrival (const juce::MidiMessage& message, juce::int64 arrivedAtSample, int position, std::vector<ScheduledEvent>& events);
 
-    void clockAndWrite (ISidChip& sid, std::vector<int16_t>& sidOutputBuffer,
+    // NB: Has the interpreter write whatever it deferred (see MidiInterpreter::flush) first
+    void clockAndWrite (ISidChip& sid, MidiInterpreter& interpreter, std::vector<int16_t>& sidOutputBuffer,
                          juce::AudioBuffer<float>& buffer, int outputStart, int numSamplesToClock);
 
     // NB: Clocks/processes a sorted event list across this block, writing chip
