@@ -169,6 +169,8 @@ npx sidi render song.ts --watch
 | `--output <file>` | Exact path of the WAV, instead of `<out-dir>/<name>.wav`. |
 | `--sample-rate <hz>` | Defaults to 44100. |
 
+In a terminal, a progress bar is drawn while the render runs. Either way it finishes by printing the path written and how long the render took, as `M:ss` - e.g. `Rendered /path/to/rendered/song.wav in 0:07`.
+
 The file must be the first argument after `render`. Any option not listed is left for your script, which can read it from `process.argv`, e.g. `npx sidi render snare.ts --patch toosh --watch`.
 
 `--watch` follows what your script imports (`import`, `import()` and `require`), however deep. Files it loads any other way - read with `fs`, say, or fetched - aren't watched, so changing one won't re-render until you save the script (or something it imports) again.
@@ -191,7 +193,7 @@ watcher.close();
 
 | Export | |
 | --- | --- |
-| `renderFile(input, options?)` | Renders a `.mid` or script to a WAV, in this process. Options: `outDir`, `output`, `sampleRate`. |
+| `renderFile(input, options?)` | Renders a `.mid` or script to a WAV, in this process. Options: `outDir`, `output`, `sampleRate`, and `onProgress(samplesRendered, totalSamples)`, called about once per second of audio. |
 | `watchFile(input, options?)` | Renders now and on every change to the file or the files it imports (as `--watch` does), each time in a fresh process (so edits are always picked up, and tsx is used for TypeScript). Also takes `args` for your script, and `onRender`. |
 | `renderMidiToWavFile(midi, outputPath, options?)` | Renders a `File` you already have. |
 | `loadMidiFile(filename)` | Loads a `.mid`, or a script's default export, as a `File`. |

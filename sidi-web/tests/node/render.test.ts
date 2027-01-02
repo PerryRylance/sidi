@@ -76,6 +76,8 @@ describe("sidi render", () =>
         expect(stderr).toBe("");
         expect(status).toBe(0);
         expect(stdout).toContain(path.join(outDir, "boots-and-cats.wav"));
+        // NB: Not a terminal, so no progress bar - just the one line, ending with how long it took (M:ss)
+        expect(stdout).toMatch(/^Rendered .+boots-and-cats\.wav in \d+:\d{2}\n$/);
         expectWav(path.join(outDir, "boots-and-cats.wav"));
     });
 
@@ -342,19 +344,27 @@ describe("built renderer (dist/render.mjs)", () =>
         const outDir = tmp();
         const script = `
             import { loadMidiFile, renderFile, renderMidiToWavFile } from ${JSON.stringify(pathToFileURL(RENDER).href)};
-            const written = await renderFile(${JSON.stringify(MIDI_FIXTURE)}, { outDir: ${JSON.stringify(outDir)} });
+            const progress = [];
+            const written = await renderFile(${JSON.stringify(MIDI_FIXTURE)}, { outDir: ${JSON.stringify(outDir)}, onProgress: (done, total) => progress.push([done, total]) });
             const second = ${JSON.stringify(path.join(outDir, "second.wav"))};
             await renderMidiToWavFile(await loadMidiFile(${JSON.stringify(MIDI_FIXTURE)}), second, { sampleRate: 22050 });
-            console.log(JSON.stringify({ written }));
+            console.log(JSON.stringify({ written, progress }));
         `;
 
         const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { cwd: ROOT, encoding: "utf8", env: ENV });
 
         expect(result.stderr).toBe("");
         expect(result.status).toBe(0);
-        expect(JSON.parse(result.stdout.trim().split("\n").pop()!).written).toBe(path.join(outDir, "boots-and-cats.wav"));
+        const { written, progress } = JSON.parse(result.stdout.trim().split("\n").pop()!);
+
+        expect(written).toBe(path.join(outDir, "boots-and-cats.wav"));
 
         const full = expectWav(path.join(outDir, "boots-and-cats.wav"));
+
+        // NB: Progress climbs, a chunk at a time, to exactly the total it was measured against all along
+        expect(progress.length).toBeGreaterThan(1);
+        expect(progress.every(([done, total]: number[], i: number) => total === full.numSamples && done > (progress[i - 1]?.[0] ?? 0))).toBe(true);
+        expect(progress.at(-1)).toEqual([full.numSamples, full.numSamples]);
         const half = expectWav(path.join(outDir, "second.wav"), 22050);
 
         expect(Math.abs(full.numSamples - half.numSamples * 2)).toBeLessThan(44100);

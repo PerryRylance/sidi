@@ -11,7 +11,7 @@ import nodeModule, { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-import { File } from "@perry-rylance/midi";
+import { File, SetTempoEvent } from "@perry-rylance/midi";
 // NB: Via the library entry rather than the individual sources, so the build can leave this as an import of
 // dist/index.mjs instead of bundling a second copy of the WASM (see buildRender in scripts/build-worklet.ts).
 import { createSIDModule, Processor, SidChipAdapter } from "./index";
@@ -20,6 +20,9 @@ export interface RenderOptions
 {
     /** Sample rate of the WAV, in Hz (default 44100). */
     sampleRate?: number;
+
+    /** Called as the render goes (about once per second of audio), with how many samples are done, out of how many. */
+    onProgress?: (samplesRendered: number, totalSamples: number) => void;
 }
 
 export interface RenderFileOptions extends RenderOptions
@@ -31,7 +34,8 @@ export interface RenderFileOptions extends RenderOptions
     output?: string;
 }
 
-export interface WatchOptions extends RenderFileOptions
+// NB: No onProgress - a watcher's renders happen in other processes, which draw their own progress
+export interface WatchOptions extends Omit<RenderFileOptions, "onProgress">
 {
     /** Extra command line arguments for the input script, which can read them from `process.argv`. */
     args?: string[];
@@ -129,6 +133,24 @@ function wavHeader(dataBytes: number, sampleRate: number): Buffer
     return header;
 }
 
+// NB: How many samples a (flattened) file comes to, for reporting progress against. Has to agree with Processor's
+// Timeline, which rounds each delta against a running unrounded position - so the total is that position, rounded.
+function countSamples(midi: File, sampleRate: number): number
+{
+    let bpm = 120;
+    let seconds = 0;
+
+    for (const event of midi.tracks[0].events)
+    {
+        seconds += event.delta / midi.resolution.ticksPerQuarterNote * 60 / bpm;
+
+        if (event instanceof SetTempoEvent)
+            bpm = event.bpm;
+    }
+
+    return Math.round(seconds * sampleRate);
+}
+
 /**
  * Renders `midi` to a 16-bit mono WAV at `outputPath`, creating its directory if needed. Tracks are flattened
  * into one first (in place), since that's what the emulator plays.
@@ -143,6 +165,7 @@ export async function renderMidiToWavFile(midi: File, outputPath: string, option
     const sid = new SidChipAdapter(new module.SID());
     const processor = new Processor(sid, midi, sampleRate);
     const buffer = new Int16Array(sampleRate);
+    const totalSamples = options.onProgress ? countSamples(midi, sampleRate) : 0;
 
     fs.mkdirSync(path.dirname(outputPath), { recursive: true });
 
@@ -164,6 +187,8 @@ export async function renderMidiToWavFile(midi: File, outputPath: string, option
 
             fs.writeSync(fd, Buffer.from(buffer.buffer, buffer.byteOffset, byteLength));
             dataBytes += byteLength;
+
+            options.onProgress?.(dataBytes / buffer.BYTES_PER_ELEMENT, totalSamples);
         }
 
         fs.writeSync(fd, wavHeader(dataBytes, sampleRate), 0, WAV_HEADER_BYTES, 0);
@@ -196,6 +221,54 @@ export async function renderFile(input: string, options: RenderFileOptions = {})
     await renderMidiToWavFile(await loadMidiFile(input), outputPath, options);
 
     return outputPath;
+}
+
+const PROGRESS_BAR_WIDTH = 30;
+
+/** Milliseconds as M:ss, eg. 0:07 or 12:34. */
+function formatDuration(milliseconds: number): string
+{
+    const seconds = Math.round(milliseconds / 1000);
+
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+// NB: Redrawn in place on one line, which only a terminal can do - piped or redirected, there's no bar, just
+// the line saying it's done. The returned function draws it; call its clear() before printing anything else.
+function createProgressBar(label: string): ((samplesRendered: number, totalSamples: number) => void) & { clear(): void }
+{
+    const stream = process.stdout;
+    let lastLine = "";
+
+    const draw = (samplesRendered: number, totalSamples: number) =>
+    {
+        if (!stream.isTTY)
+            return;
+
+        const fraction = totalSamples > 0 ? Math.min(samplesRendered / totalSamples, 1) : 0;
+        const filled = Math.round(fraction * PROGRESS_BAR_WIDTH);
+        const line = `${label} [${"█".repeat(filled)}${"░".repeat(PROGRESS_BAR_WIDTH - filled)}] ${String(Math.floor(fraction * 100)).padStart(3)}%`;
+
+        if (line === lastLine)
+            return;
+
+        lastLine = line;
+        stream.cursorTo(0);
+        stream.write(line);
+        stream.clearLine(1);
+    };
+
+    return Object.assign(draw, {
+        clear()
+        {
+            if (!stream.isTTY || !lastLine)
+                return;
+
+            stream.cursorTo(0);
+            stream.clearLine(0);
+            lastLine = "";
+        },
+    });
 }
 
 function isMidi(filename: string): boolean
@@ -625,5 +698,22 @@ export async function runCli(args: string[], rerun: string[] = [process.argv[1]]
     if (isChild && process.env[DEPENDENCIES_ENV] && !isMidi(input))
         reportDependencies(Number(process.env[DEPENDENCIES_ENV]));
 
-    console.log(`Rendered ${await renderFile(input, options)}`);
+    const progress = createProgressBar(`Rendering ${path.basename(input)}`);
+    const startedAt = performance.now();
+
+    progress(0, 0);
+
+    try
+    {
+        const outputPath = await renderFile(input, { ...options, onProgress: progress });
+
+        progress.clear();
+        console.log(`Rendered ${outputPath} in ${formatDuration(performance.now() - startedAt)}`);
+    }
+    catch (error)
+    {
+        // NB: So the error starts on a line of its own, not on the end of the bar
+        progress.clear();
+        throw error;
+    }
 }
