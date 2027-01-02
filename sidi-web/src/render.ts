@@ -439,6 +439,21 @@ function modifiedSince(file: string, time: number): boolean
     }
 }
 
+// NB: Changes whenever the file does - rewritten in place, replaced by another (an atomic save), or deleted
+function fileState(file: string): string | null
+{
+    try
+    {
+        const stats = fs.statSync(file);
+
+        return [stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(":");
+    }
+    catch
+    {
+        return null;
+    }
+}
+
 type TrackedRender = (onDependencies: (files: string[]) => void) => Promise<void>;
 
 function watchAndRender(input: string, render: TrackedRender, onRender: (error?: Error) => void): Watcher
@@ -448,6 +463,8 @@ function watchAndRender(input: string, render: TrackedRender, onRender: (error?:
 
     // NB: The input, plus whatever the last render said it loaded
     let watched = new Set([entry]);
+    // NB: How each watched file stood when the latest render started
+    let rendered = new Map<string, string | null>();
     let pending = false;
     let rerenderQueued = false;
     let closed = false;
@@ -476,6 +493,7 @@ function watchAndRender(input: string, render: TrackedRender, onRender: (error?:
         }
 
         const startedAt = Date.now();
+        rendered = new Map([...watched].map((file) => [file, fileState(file)]));
         let dependencies: string[] = [];
         let error: Error | undefined;
 
@@ -543,7 +561,19 @@ function watchAndRender(input: string, render: TrackedRender, onRender: (error?:
             {
                 watcher = fs.watch(dir, { persistent: true }, (_eventType, changedFilename) =>
                 {
-                    if (!changedFilename || !watched.has(path.join(dir, changedFilename)))
+                    if (!changedFilename)
+                        return;
+
+                    const file = path.join(dir, changedFilename);
+
+                    if (!watched.has(file))
+                        return;
+
+                    // NB: Events arrive some time after the change they're for, which can be after a render that
+                    // covers it has started (eg. one queued because the file changed during the last render) -
+                    // in which case the file is just as that render found it, and rendering again would only
+                    // repeat it.
+                    if (rendered.has(file) && rendered.get(file) === fileState(file))
                         return;
 
                     if (debounceTimer)
