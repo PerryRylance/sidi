@@ -700,15 +700,28 @@ export async function runCli(args: string[], rerun: string[] = [process.argv[1]]
 
     const progress = createProgressBar(`Rendering ${path.basename(input)}`);
     const startedAt = performance.now();
+    let samplesRendered = 0;
 
     progress(0, 0);
 
     try
     {
-        const outputPath = await renderFile(input, { ...options, onProgress: progress });
+        const outputPath = await renderFile(input, {
+            ...options,
+            onProgress(done, total)
+            {
+                samplesRendered = done;
+                progress(done, total);
+            },
+        });
+
+        // NB: How long it took, then how much audio that made and how many times faster than real time that is
+        const elapsed = performance.now() - startedAt;
+        const audio = samplesRendered / (options.sampleRate ?? DEFAULT_SAMPLE_RATE) * 1000;
+        const speed = elapsed > 0 ? audio / elapsed : 0;
 
         progress.clear();
-        console.log(`Rendered ${outputPath} in ${formatDuration(performance.now() - startedAt)}`);
+        console.log(`Rendered ${outputPath} in ${formatDuration(elapsed)} (${formatDuration(audio)} @ ${speed.toFixed(2)}x)`);
     }
     catch (error)
     {

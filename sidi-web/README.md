@@ -169,7 +169,7 @@ npx sidi render song.ts --watch
 | `--output <file>` | Exact path of the WAV, instead of `<out-dir>/<name>.wav`. |
 | `--sample-rate <hz>` | Defaults to 44100. |
 
-In a terminal, a progress bar is drawn while the render runs. Either way it finishes by printing the path written and how long the render took, as `M:ss` - e.g. `Rendered /path/to/rendered/song.wav in 0:07`.
+In a terminal, a progress bar is drawn while the render runs. Either way it finishes by printing the path written, how long the render took and, in brackets, how much audio that produced and how many times faster than real time that is - e.g. `Rendered /path/to/rendered/song.wav in 0:07 (3:05 @ 26.43x)`. Times are `M:ss`.
 
 The file must be the first argument after `render`. Any option not listed is left for your script, which can read it from `process.argv`, e.g. `npx sidi render snare.ts --patch toosh --watch`.
 

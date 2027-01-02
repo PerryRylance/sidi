@@ -76,9 +76,15 @@ describe("sidi render", () =>
         expect(stderr).toBe("");
         expect(status).toBe(0);
         expect(stdout).toContain(path.join(outDir, "boots-and-cats.wav"));
-        // NB: Not a terminal, so no progress bar - just the one line, ending with how long it took (M:ss)
-        expect(stdout).toMatch(/^Rendered .+boots-and-cats\.wav in \d+:\d{2}\n$/);
-        expectWav(path.join(outDir, "boots-and-cats.wav"));
+        // NB: Not a terminal, so no progress bar - just the one line, ending with how long it took (M:ss), how
+        // much audio that made and how that compares
+        const summary = stdout.match(/^Rendered .+boots-and-cats\.wav in \d+:\d{2} \((\d+):(\d{2}) @ \d+\.\d{2}x\)\n$/);
+
+        expect(summary).not.toBeNull();
+
+        const wav = expectWav(path.join(outDir, "boots-and-cats.wav"));
+
+        expect(Number(summary![1]) * 60 + Number(summary![2])).toBe(Math.round(wav.numSamples / 44100));
     });
 
     it("renders a TypeScript file's default export, switching tsx on itself", () =>
