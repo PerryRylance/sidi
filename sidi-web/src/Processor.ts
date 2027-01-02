@@ -3,6 +3,7 @@ import ContinuousController from "./ContinuousController";
 import { Pal } from "./ClockFrequencyHz";
 import MidiInterpreter from "./MidiInterpreter";
 import SidChipAdapter from "./SidChipAdapter";
+import type { Loop } from "./Loop";
 
 // NB: Where, in samples, each event of a track falls. Every delta is rounded to a whole number of samples,
 // but against a running ideal (unrounded) position, so the rounding can't accumulate into audible drift
@@ -78,7 +79,17 @@ export default class Processor
     private scanGlobalEnabled: boolean = false;
     private scanChannelEnabled: boolean[] = [false, false, false];
     private scanLastNoteOnSample: Array<number | null> = [null, null, null];
-    private looping: boolean = false;
+
+    // NB: Where playback and scanAhead go when they reach the end of the track, or null if they stop
+    // there - see resolveLoopStart, which process() has fill this in on every call. The key is what
+    // it was worked out from, so that it's only worked out again when that changes.
+    private loopStart: { index: number, delta: number } | null = null;
+    private loopStartKey: string | null = null;
+
+    // NB: Set on going back to loopStart, for the one event that's gone back to: the delta it has
+    // there, in place of its own. Playback and scanAhead each get to the end in their own time.
+    private loopDelta: number | null = null;
+    private scanLoopDelta: number | null = null;
 
     constructor(
         // NB: Insists on SidChipAdapter, not the plain SID interface it also satisfies - so its
@@ -116,6 +127,41 @@ export default class Processor
         return this.interpreter;
     }
 
+    // NB: Finds the event a loop goes back to - the first that starts on or after `from` - and the
+    // delta it has when it's come to that way: the ticks between `from` and it, rather than between
+    // the event before and it. From 0 that's the first event and its own delta, ie. the whole file.
+    //
+    // Null, ie. play to the end and stop, if not looping - or if there'd be nothing to loop, with
+    // `from` at or beyond the end of the file. A loop of no length would never get anywhere.
+    //
+    // NB: Events before `from` aren't replayed, whatever they are - so a tempo or controller set back
+    // there isn't put back on looping: each pass starts with things as the last one left them. Nor is
+    // anything done about a note that's sounding across `from`.
+    private resolveLoopStart(loop: Loop): { index: number, delta: number } | null
+    {
+        if (!loop)
+            return null;
+
+        const from = loop === true ? 0 : loop.from;
+
+        if (!Number.isFinite(from) || from < 0)
+            throw new RangeError(`Expected loop.from to be a number of ticks, 0 or more - got ${from}`);
+
+        const events = this.midi.tracks[0].events;
+        let start: { index: number, delta: number } | null = null;
+        let ticks = 0;
+
+        for (let index = 0; index < events.length; index++)
+        {
+            ticks += events[index].delta;
+
+            if (start === null && ticks >= from)
+                start = { index, delta: ticks - from };
+        }
+
+        return ticks > from ? start : null;
+    }
+
     // NB: Called potentially many times for the same event (see the split-buffer branch in
     // process(), which revisits the current event across calls without advancing nextEventIndex) -
     // memoized per-event via currentEventTotalSamples so the timeline only moves on once per event,
@@ -148,15 +194,19 @@ export default class Processor
         {
             if (this.scanIndex >= events.length)
             {
-                // NB: The guard is against a looping track with no length, which never gets anywhere
-                if (!this.looping || eventsSinceLastAdvance >= events.length)
+                // NB: The guard is against a loop with no length, which never gets anywhere. There
+                // shouldn't be one (see resolveLoopStart), short of the track changing under us.
+                if (this.loopStart === null || eventsSinceLastAdvance >= events.length)
                     break;
 
-                this.scanIndex = 0;
+                this.scanIndex = this.loopStart.index;
+                this.scanLoopDelta = this.loopStart.delta;
             }
 
             const event = events[this.scanIndex++];
-            const samples = this.scanTimeline.advance(event.delta);
+            const samples = this.scanTimeline.advance(this.scanLoopDelta ?? event.delta);
+
+            this.scanLoopDelta = null;
 
             this.scanSample += samples;
             eventsSinceLastAdvance = samples > 0 ? 0 : eventsSinceLastAdvance + 1;
@@ -256,7 +306,7 @@ export default class Processor
         }
     }
 
-    process(buffer: Int16Array, size?: number, loop: boolean = false): number
+    process(buffer: Int16Array, size?: number, loop: Loop = false): number
     {
         if(!size)
             size = buffer.length;
@@ -264,10 +314,17 @@ export default class Processor
         if(size > this.buffer.length)
             this.buffer = new Int16Array(size);
 
-        // NB: Whether the track comes round again decides what scanAhead finds beyond its end
-        this.looping = loop;
-
         const track = this.midi.tracks[0];
+
+        // NB: Where the track comes round again from, if it does, which also decides what scanAhead
+        // finds beyond its end
+        const loopStartKey = `${loop === true ? 0 : loop && loop.from}/${track.events.length}`;
+
+        if (loopStartKey !== this.loopStartKey)
+        {
+            this.loopStart = this.resolveLoopStart(loop);
+            this.loopStartKey = loopStartKey;
+        }
 
         if(this.nextEventIndex >= track.events.length)
             return 0;
@@ -277,14 +334,14 @@ export default class Processor
         while(this.nextEventIndex < track.events.length)
         {
             // NB: Once the buffer is exactly full, stop - don't fall through to processing (and
-            // timing-skipping) further events. With loop=false this was masked by nextEventIndex
-            // eventually exceeding track.events.length; with loop=true nextEventIndex only ever
-            // wraps via modulo, so without this check the loop never terminates.
+            // timing-skipping) further events. Without a loop this was masked by nextEventIndex
+            // eventually exceeding track.events.length; with one nextEventIndex only ever goes
+            // back to loopStart, so without this check the loop never terminates.
             if(numSamplesWritten >= size)
                 break;
 
             const event = track.events[this.nextEventIndex];
-            const remainingDeltaSamples = this.getNumSamplesFromDelta(event.delta) - this.accumulatedDeltaSamples;
+            const remainingDeltaSamples = this.getNumSamplesFromDelta(this.loopDelta ?? event.delta) - this.accumulatedDeltaSamples;
             const remainingBufferSamples = size - numSamplesWritten;
 
             if(remainingDeltaSamples > 0 && remainingBufferSamples > 0)
@@ -327,11 +384,14 @@ export default class Processor
             }
 
             this.currentEventTotalSamples = null;
+            this.loopDelta = null;
+            this.nextEventIndex++;
 
-            if(loop)
-                this.nextEventIndex = (this.nextEventIndex + 1) % track.events.length;
-            else
-                this.nextEventIndex++;
+            if(this.nextEventIndex >= track.events.length && this.loopStart !== null)
+            {
+                this.nextEventIndex = this.loopStart.index;
+                this.loopDelta = this.loopStart.delta;
+            }
         }
 
         return numSamplesWritten;

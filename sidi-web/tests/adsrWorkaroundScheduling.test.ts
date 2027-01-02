@@ -436,6 +436,23 @@ describe('ADSR workaround hard restart scheduling', () => {
         expect(envelopeWrites(sid, 8001, 10000)).toEqual(hardRestartAt(10000 - restartSamples));
     });
 
+    test('when looping from a point, the first note after it is restarted before the end of each pass', () => {
+        const { file, track } = createFile();
+
+        pushMaxAdsrValues(track, 0);
+        enableWorkaround(track);
+
+        // 5000 ticks, with the second note on at 2000 - from where each later pass, of 3000, begins
+        track.events.push(note(0), off(1000), note(1000), off(1000), new EndOfTrackEvent(2000));
+
+        const { processor, sid } = createProcessor(file);
+        processor.process(new Int16Array(12000), 12000, { from: 2000 });
+
+        expect(envelopeWrites(sid, 3001, 5000)).toEqual(hardRestartAt(5000 - restartSamples));
+        expect(envelopeWrites(sid, 6001, 8000)).toEqual(hardRestartAt(8000 - restartSamples));
+        expect(envelopeWrites(sid, 9001, 11000)).toEqual(hardRestartAt(11000 - restartSamples));
+    });
+
     test('when not looping, nothing is restarted at the end of the file', () => {
         const { file, track } = createFile();
 

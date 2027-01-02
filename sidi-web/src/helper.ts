@@ -1,3 +1,4 @@
+import type { Loop } from "./Loop";
 import type { SidiAudioWorkletProcessorOptions } from "./SidiAudioWorkletProcessor";
 import type { SidiWorkletMessage } from "./SidiWorkletMessage";
 
@@ -5,7 +6,11 @@ export const PROCESSOR_NAME = "sidi-audio-worklet-processor";
 
 export interface CreateSidiNodeOptions
 {
-    loop?: boolean;
+    /**
+     * Restart the file when it ends: `true` for all of it, or `{ from }` to play it through once and then repeat
+     * what starts on or after `from`, in ticks.
+     */
+    loop?: Loop;
 
     /** Sample rate to render at. Defaults to the AudioContext's `sampleRate`. */
     sampleRate?: number;

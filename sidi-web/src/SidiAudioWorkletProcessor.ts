@@ -4,13 +4,14 @@ import { File } from "@perry-rylance/midi";
 import createSIDModule from "../compiled/libresidfp";
 import SidChipAdapter from "./SidChipAdapter";
 import Processor from "./Processor";
+import type { Loop } from "./Loop";
 import type { SidiWorkletMessage } from "./SidiWorkletMessage";
 
 export interface SidiAudioWorkletProcessorOptions
 {
     processorOptions: {
         midi: ArrayBuffer;
-        loop?: boolean;
+        loop?: Loop;
         sampleRate?: number;
     };
 }
@@ -18,7 +19,7 @@ export interface SidiAudioWorkletProcessorOptions
 class SidiAudioWorkletProcessor extends AudioWorkletProcessor
 {
     private processor?: Processor;
-    private readonly loop: boolean;
+    private readonly loop: Loop;
 
     // NB: Only ticks while the WASM module is still loading, to be synced to a loading animation later
     private bufferedSampleCount: number = 0;

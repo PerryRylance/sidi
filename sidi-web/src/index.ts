@@ -2,6 +2,7 @@
 // The worklet itself is a separate bundle (SidiAudioWorkletProcessor.js) loaded via audioWorklet.addModule().
 
 export { default as Processor } from "./Processor";
+export type { Loop } from "./Loop";
 export { default as SidChipAdapter } from "./SidChipAdapter";
 export { default as ContinuousController } from "./ContinuousController";
 export type { ContinuousControllerValue } from "./ContinuousController";

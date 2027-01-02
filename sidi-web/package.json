@@ -3,7 +3,7 @@
   "author": "Perry Rylance",
   "license": "MIT",
   "description": "A MIDI interface for a web emulation of the famous SID chip",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "keywords": [
     "midi",
     "sid",

@@ -71,9 +71,26 @@ All exported from `@perry-rylance/sidi/helper`:
 
 | Option | Default | |
 |---|---|---|
-| `loop` | `false` | Restart the file when it ends. |
+| `loop` | `false` | Restart the file when it ends. `true` repeats all of it. `{ from: ticks }` plays it through once, then repeats from that point (in MIDI ticks from the start of the file) to the end. See [Looping](#looping). |
 | `workletUrl` | `getWorkletUrl()` | Load the worklet from this URL instead. |
 | `readyTimeoutMs` | `10000` | How long to wait for the worklet to report ready before rejecting. `Infinity` waits forever. |
+
+### Looping
+
+`loop: true` plays the file over and over. To play an intro once and then repeat the rest, give the point the loop goes back to, in MIDI ticks from the start of the file:
+
+```ts
+// 480 ticks per quarter note, 4/4: loop from the start of bar 3
+const node = await createSidiNode(context, midi, { loop: { from: 480 * 4 * 2 } });
+```
+
+The loop always runs to the end of the file. Each pass plays the events that start on or after `from`, and nothing before it:
+
+- A note that starts before `from` and ends after it isn't restarted. Only its note off is in the loop.
+- Tempo, patch and controller changes before `from` aren't reapplied. Each pass starts with whatever the last one left set, so put anything the loop depends on at or after `from`.
+- If `from` is at or beyond the end of the file there's nothing to loop, and the file plays once.
+
+The same option works in `processorOptions`, and as the third argument to `Processor.process()`.
 
 ### Errors
 
